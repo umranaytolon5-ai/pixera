@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+python-multipart
+pydantic
+numpy==1.26.4
+opencv-python-headless==4.9.0.80
+pillow
+google-genai
