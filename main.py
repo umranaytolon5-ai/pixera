@@ -136,6 +136,8 @@ if NAFNET_AVAILABLE:
 
 fsrcnn_model = None
 FSRCNN_PATH = MODELS_DIR / "FSRCNN_x2.pb"
+if not FSRCNN_PATH.exists():
+    FSRCNN_PATH = BASE_DIR / "FSRCNN_x2.pb"
 if FSRCNN_PATH.exists() and hasattr(cv2, "dnn_superres"):
     try:
         fsrcnn_model = cv2.dnn_superres.DnnSuperResImpl_create()
@@ -211,7 +213,7 @@ def decode_mask_from_bytes(mask_bytes: bytes, target_w: int, target_h: int) -> n
     return binary_mask
 
 
-def encode_image_to_base64(img: np.ndarray, quality: int = 95) -> str:
+def encode_image_to_base64(img: np.ndarray, quality: int = 96) -> str:
     success, buffer = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     if not success:
         raise ValueError("Görüntü JPEG formatına kodlanamadı.")
@@ -252,35 +254,22 @@ def predict_cnn_blur(img: np.ndarray) -> Optional[dict]:
         return None
 
 
-def preserve_natural_tone(original: np.ndarray, processed: np.ndarray) -> np.ndarray:
-    """Bölgesel ve genel parlaklığı orijinal görüntüye kilitleyerek kararmayı önler."""
-    orig_lab = cv2.cvtColor(original, cv2.COLOR_BGR2LAB).astype(np.float32)
-    proc_lab = cv2.cvtColor(processed, cv2.COLOR_BGR2LAB).astype(np.float32)
+def match_global_brightness(orig_bgr: np.ndarray, sharp_bgr: np.ndarray) -> np.ndarray:
+    """Sadece genel parlaklık ortalamasını korur; pikselleri asla bulanıklaştırmaz."""
+    orig_lab = cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2LAB)
+    sharp_lab = cv2.cvtColor(sharp_bgr, cv2.COLOR_BGR2LAB)
+    l_orig, _, _ = cv2.split(orig_lab)
+    l_sharp, a_s, b_s = cv2.split(sharp_lab)
 
-    orig_l = orig_lab[:, :, 0]
-    proc_l = proc_lab[:, :, 0]
-
-    orig_local = cv2.GaussianBlur(orig_l, (0, 0), sigmaX=16.0)
-    proc_local = cv2.GaussianBlur(proc_l, (0, 0), sigmaX=16.0)
-    local_diff = orig_local - proc_local
-
-    proc_l = np.clip(proc_l + local_diff, 0.0, 255.0)
-
-    orig_mean = float(np.mean(orig_l))
-    proc_mean = float(np.mean(proc_l))
-    if proc_mean > 1.0:
-        proc_l = np.clip(proc_l + (orig_mean - proc_mean), 0.0, 255.0)
-
-    proc_lab[:, :, 0] = proc_l
-    proc_lab[:, :, 1] = orig_lab[:, :, 1] * 0.80 + proc_lab[:, :, 1] * 0.20
-    proc_lab[:, :, 2] = orig_lab[:, :, 2] * 0.80 + proc_lab[:, :, 2] * 0.20
-    return cv2.cvtColor(proc_lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
+    diff = float(np.mean(l_orig)) - float(np.mean(l_sharp))
+    l_fixed = np.clip(l_sharp.astype(np.float32) + diff, 0, 255).astype(np.uint8)
+    return cv2.cvtColor(cv2.merge([l_fixed, a_s, b_s]), cv2.COLOR_LAB2BGR)
 
 
 def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: int = 3) -> tuple[np.ndarray, str]:
     """
     NAFNet ONNX AI yüklüyse yapay zeka restorasyonu uygular.
-    Değilse fotoğrafı ASLA bulanıklaştırmayan çok ölçekli doğrudan keskinleştirme uygular.
+    Değilse veya FSRCNN yüklüyse yerel sürümdeki yüksek keskinlik motorunu çalıştırır.
     """
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     before_score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
@@ -294,42 +283,49 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
     if nafnet_model is not None and mode in ("auto", "nafnet"):
         try:
             ai_out = nafnet_model.deblur(img, passes=passes)
-            if dose >= 3:
-                lab = cv2.cvtColor(ai_out, cv2.COLOR_BGR2LAB)
-                l_ch, a_ch, b_ch = cv2.split(lab)
-                l_f = l_ch.astype(np.float32)
-                detail = (l_f - cv2.GaussianBlur(l_f, (0, 0), 1.0)) * (0.45 + 0.20 * (dose - 3))
-                detail = np.where(detail < 0, detail * 0.65, detail)
-                l_ch = np.clip(l_f + detail, 0, 255).astype(np.uint8)
-                ai_out = cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
-
-            ai_out = preserve_natural_tone(img, ai_out)
+            # İnce mikro keskinlik ekle
+            lab = cv2.cvtColor(ai_out, cv2.COLOR_BGR2LAB)
+            l_ch, a_ch, b_ch = cv2.split(lab)
+            l_f = l_ch.astype(np.float32)
+            blur_l = cv2.GaussianBlur(l_f, (0, 0), sigmaX=1.0)
+            l_sharp = np.clip(l_f + (l_f - blur_l) * (0.4 + 0.2 * dose), 0, 255).astype(np.uint8)
+            ai_out = cv2.cvtColor(cv2.merge([l_sharp, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
+            ai_out = match_global_brightness(img, ai_out)
             gc.collect()
             return ai_out, f"NAFNet AI Deblur (ONNX) • Bulanıklık: %{blur_pct} • Geçiş: {passes}x"
         except Exception as e:
             print(f"[Pixera] NAFNet çalışma hatası: {e}")
 
-    # 2. Garantili Çok Ölçekli Keskinleştirme (Asla bulanıklaştırmaz, skoru her zaman artırır)
-    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    # 2. Doğrudan Yüksek Frekanslı Kenar + Doku Netleştirme (Bulanıklaştırma sıfır)
+    work = img.copy()
+    if fsrcnn_model is not None and max(work.shape[:2]) <= 1100:
+        try:
+            up = fsrcnn_model.upsample(work)
+            work = cv2.resize(up, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_AREA)
+        except Exception:
+            pass
+
+    lab = cv2.cvtColor(work, cv2.COLOR_BGR2LAB)
     l_ch, a_ch, b_ch = cv2.split(lab)
     l_f = l_ch.astype(np.float32)
 
-    g1 = cv2.GaussianBlur(l_f, (0, 0), sigmaX=0.9)
-    g2 = cv2.GaussianBlur(l_f, (0, 0), sigmaX=2.2)
-    g3 = cv2.GaussianBlur(l_f, (0, 0), sigmaX=4.5)
+    # İki katmanlı keskinlik çekirdeği
+    g_fine = cv2.GaussianBlur(l_f, (0, 0), sigmaX=1.0)
+    g_med = cv2.GaussianBlur(l_f, (0, 0), sigmaX=2.2)
 
-    w1 = 0.85 + (dose - 1) * 0.35
-    w2 = 0.40 + (dose - 1) * 0.18
-    w3 = 0.15 + (dose - 1) * 0.08
+    amount_fine = 0.90 + (dose - 1) * 0.40   # Güç 5'te 2.50x ince kenar keskinliği
+    amount_med = 0.45 + (dose - 1) * 0.20    # Güç 5'te 1.25x orta kontrast
 
-    detail = (l_f - g1) * w1 + (l_f - g2) * w2 + (l_f - g3) * w3
+    detail = (l_f - g_fine) * amount_fine + (l_f - g_med) * amount_med
+    # Sadece aşırı kararmayı yumuşat
     detail = np.where(detail < 0, detail * 0.65, detail)
 
-    l_sharp = np.clip(l_f + detail, 0, 255).astype(np.uint8)
-    restored = cv2.cvtColor(cv2.merge([l_sharp, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
-    restored = preserve_natural_tone(img, restored)
+    l_out = np.clip(l_f + detail, 0, 255).astype(np.uint8)
+    restored = cv2.cvtColor(cv2.merge([l_out, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
+    restored = match_global_brightness(img, restored)
 
-    return restored, f"Çok Ölçekli Keskinleştirme • Bulanıklık: %{blur_pct} • Güç: {dose}/5"
+    label = "FSRCNN + Akıllı Keskinleştirme" if fsrcnn_model is not None else "Akıllı Kenar Netleştirme"
+    return restored, f"{label} • Bulanıklık: %{blur_pct} • Güç: {dose}/5"
 
 
 def seamless_clone_or_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
