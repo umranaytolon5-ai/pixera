@@ -205,11 +205,8 @@ def decode_mask_from_bytes(mask_bytes: bytes, target_w: int, target_h: int) -> n
         raise ValueError("Maske verisi okunamadı.")
 
     if len(raw_mask.shape) == 3 and raw_mask.shape[2] == 4:
-        # RGBA PNG geldiyse hem alpha kanalını hem RGB parlaklığını birleştir
         alpha = raw_mask[:, :, 3]
         gray_rgb = cv2.cvtColor(raw_mask[:, :, :3], cv2.COLOR_BGR2GRAY)
-        # Eğer görüntü tamamen opak (alpha=255) siyah zemin üzerine beyaz çizimse gray_rgb kullan,
-        # şeffaf zemin üzerine renkli fırçaysa alpha kullan
         if np.min(alpha) < 250:
             mask_gray = alpha
         else:
@@ -222,7 +219,6 @@ def decode_mask_from_bytes(mask_bytes: bytes, target_w: int, target_h: int) -> n
     if mask_gray.shape[:2] != (target_h, target_w):
         mask_gray = cv2.resize(mask_gray, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
 
-    # Anti-aliasing kenarlarını da yakalamak için düşük eşik (15) kullan
     _, binary_mask = cv2.threshold(mask_gray, 15, 255, cv2.THRESH_BINARY)
     return binary_mask
 
@@ -295,7 +291,6 @@ def richardson_lucy_l_channel(l_float: np.ndarray, psf_size: int, sigma: float, 
     for _ in range(iterations):
         conv = cv2.filter2D(estimate, -1, psf, borderType=cv2.BORDER_REFLECT)
         relative_blur = observed / np.maximum(conv, 1e-3)
-        # Aşırı karanlık çukurlar (ringing/kararma) oluşmasını önlemek için çarpanı sınırla
         relative_blur = np.clip(relative_blur, 0.72, 1.38)
         estimate *= cv2.filter2D(relative_blur, -1, psf_flipped, borderType=cv2.BORDER_REFLECT)
         estimate = np.clip(estimate, 0.0, 1.0)
@@ -335,8 +330,6 @@ def preserve_natural_tone(original: np.ndarray, processed: np.ndarray) -> np.nda
     proc_local = cv2.GaussianBlur(proc_l, (0, 0), sigmaX=18.0)
     local_diff = orig_local - proc_local
 
-    # Kararan bölgeleri (local_diff > 0) %95 oranında geri aydınlat,
-    # aşırı parlayan bölgeleri %65 oranında yumuşat
     correction = np.where(local_diff > 0, local_diff * 0.95, local_diff * 0.65)
     proc_l = np.clip(proc_l + correction, 0.0, 255.0)
 
@@ -347,7 +340,6 @@ def preserve_natural_tone(original: np.ndarray, processed: np.ndarray) -> np.nda
         proc_l = np.clip(proc_l + (orig_mean - proc_mean), 0.0, 255.0)
 
     proc_lab[:, :, 0] = proc_l
-    # Renk doygunluğunu ve tonunu koru
     proc_lab[:, :, 1] = orig_lab[:, :, 1] * 0.75 + proc_lab[:, :, 1] * 0.25
     proc_lab[:, :, 2] = orig_lab[:, :, 2] * 0.75 + proc_lab[:, :, 2] * 0.25
     return cv2.cvtColor(proc_lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
@@ -355,8 +347,8 @@ def preserve_natural_tone(original: np.ndarray, processed: np.ndarray) -> np.nda
 
 def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: int = 3) -> tuple[np.ndarray, str]:
     """
-    Kararma ve yapay kontrast oluşturmadan bulanıklık oranına göre
-    NAFNet AI, Richardson-Lucy Ters Evrişim ve Çift Ölçekli Kenar Netleştirmeyi birleştirir.
+    Kararma ve yapay bulanıklık oluşturmadan bulanıklık oranına göre
+    Richardson-Lucy Ters Evrişim ve Çift Ölçekli Kenar Netleştirmeyi birleştirir.
     """
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     initial_score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
@@ -376,16 +368,22 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
         actions.append("Gürültü temizlendi")
 
     dose = max(1, min(user_strength, 5))
-    dose_factor = 0.80 + (dose - 1) * 0.15  # 0.80 - 1.40 arası dengeli aralık
+    dose_factor = 0.85 + (dose - 1) * 0.18
 
-    use_nafnet = (mode == "nafnet") or (mode == "auto" and blur_ratio >= 0.55)
-    if use_nafnet and nafnet_model is not None:
+    # NAFNet çıktısı girişten daha düşük kenar kontrastına sahipse (bulanıklaştırdıysa) yoksay
+    if mode == "nafnet" and nafnet_model is not None:
         try:
             restored = nafnet_model.deblur(working_img)
-            working_img = preserve_natural_tone(working_img, restored)
-            actions.append("NAFNet AI Deblur uygulandı")
+            orig_edges = float(np.mean(np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 1))))
+            rest_gray = cv2.cvtColor(restored, cv2.COLOR_BGR2GRAY)
+            rest_edges = float(np.mean(np.abs(cv2.Sobel(rest_gray, cv2.CV_32F, 1, 1))))
+            if rest_edges >= orig_edges * 0.95:
+                working_img = preserve_natural_tone(working_img, restored)
+                actions.append("NAFNet AI Deblur uygulandı")
+            else:
+                actions.append("NAFNet yedek atlandı → Optik Netleştirme")
         except Exception:
-            actions.append("NAFNet atlandı, yüksek yarıçaplı motora geçildi")
+            actions.append("Optik Netleştirme uygulandı")
 
     lab = cv2.cvtColor(working_img, cv2.COLOR_BGR2LAB)
     l_channel, a_channel, b_channel = cv2.split(lab)
@@ -413,12 +411,11 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
         blend_alpha = min(0.85, (0.60 + 0.22 * blur_ratio) * min(dose_factor, 1.10))
         l_float = l_orig * (1.0 - blend_alpha * edge_mask) + deconv_l * (blend_alpha * edge_mask)
 
-        fine_gain = (0.65 + 0.55 * blur_ratio) * dose_factor
-        mid_gain = (0.30 + 0.30 * blur_ratio) * dose_factor
+        fine_gain = (0.75 + 0.60 * blur_ratio) * dose_factor
+        mid_gain = (0.35 + 0.35 * blur_ratio) * dose_factor
         d_fine = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=0.85)
         d_mid = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=1.7)
 
-        # Negatif (karartıcı) kenar sıçramalarını yumuşat, aydınlık detayları koru
         detail_delta = ((d_fine * fine_gain) + (d_mid * mid_gain)) * edge_mask
         detail_delta = np.where(detail_delta < 0, detail_delta * 0.65, detail_delta)
         l_float = l_float + detail_delta
@@ -427,8 +424,8 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
 
     elif blur_ratio >= 0.15:
         scale = blur_ratio / 0.40
-        fine_gain = (0.55 + 0.55 * scale) * dose_factor
-        mid_gain = (0.25 + 0.30 * scale) * dose_factor
+        fine_gain = (0.65 + 0.60 * scale) * dose_factor
+        mid_gain = (0.30 + 0.35 * scale) * dose_factor
         d_fine = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=0.9)
         d_mid = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=1.9)
 
@@ -439,7 +436,7 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
 
     else:
         d_fine = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=0.8)
-        detail_delta = d_fine * 0.40 * dose_factor * edge_mask
+        detail_delta = d_fine * 0.45 * dose_factor * edge_mask
         detail_delta = np.where(detail_delta < 0, detail_delta * 0.65, detail_delta)
         l_float = l_float + detail_delta
         actions.append("Yüksek Netlik → Doğal Mikro-Detay")
@@ -451,7 +448,6 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
         restored_bgr = apply_fsrcnn_detail_boost(restored_bgr, blur_ratio)
         actions.append("FSRCNN x2 Doku Takviyesi")
 
-    # Son adımda lokal ve genel parlaklığı orijinal fotoğrafla kilitle (kararmayı sıfırlar)
     restored_bgr = preserve_natural_tone(img, restored_bgr)
     return restored_bgr, " • ".join(actions)
 
@@ -462,7 +458,6 @@ def multi_scale_seamless_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarra
     ve doku sentezli nesne silme motoru.
     """
     h, w = img.shape[:2]
-    # 1. Aşama: Küçültülmüş ölçekte kaba yapıyı (renk ve perspektif geçişini) doldur
     scale = 0.5 if max(h, w) > 500 else 1.0
     if scale < 1.0:
         small_img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
@@ -476,11 +471,9 @@ def multi_scale_seamless_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarra
         telea = cv2.inpaint(img, mask, inpaintRadius=6, flags=cv2.INPAINT_TELEA)
         base_fill = cv2.addWeighted(ns, 0.55, telea, 0.45, 0)
 
-    # 2. Aşama: Tam çözünürlükte çift yönlü inpaint ile birleştir
     full_ns = cv2.inpaint(img, mask, inpaintRadius=5, flags=cv2.INPAINT_NS)
     merged = cv2.addWeighted(base_fill, 0.50, full_ns, 0.50, 0)
 
-    # 3. Aşama: Silinen alana çevre dokusundan doğal mikro-gren aktar (plastik/bulanık lekeyi yok eder)
     ring_outer = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)), iterations=1)
     ring_mask = cv2.subtract(ring_outer, mask)
     if np.count_nonzero(ring_mask) > 50:
@@ -495,7 +488,6 @@ def multi_scale_seamless_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarra
                 channel = merged[:, :, c].astype(np.float32) + grain
                 merged[:, :, c] = np.clip(channel, 0, 255).astype(np.uint8)
 
-    # 4. Aşama: Maske sınırını yumuşak geçişle (feather) orijinal görüntüye kaynaştır
     soft_alpha = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (9, 9), 2.5)[:, :, None]
     result = img.astype(np.float32) * (1.0 - soft_alpha) + merged.astype(np.float32) * soft_alpha
     return np.clip(result, 0, 255).astype(np.uint8)
@@ -513,7 +505,6 @@ def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "a
     if np.count_nonzero(binary_mask) == 0:
         return img.copy(), "Maske alanı seçilmedi"
 
-    # Fırça kenarında kalan nesne piksellerini tamamen kapsamak için genişlet (Dilation)
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
     dilated_mask = cv2.dilate(binary_mask, kernel, iterations=2)
 
@@ -552,7 +543,6 @@ def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "a
             result_bgr = cv2.cvtColor(np.array(result_pil), cv2.COLOR_RGB2BGR)
             if result_bgr.shape[:2] != (h, w):
                 result_bgr = cv2.resize(result_bgr, (w, h))
-            # Sadece maskeli alanı yumuşak kenarla birleştirerek görüntü geri kalanını %100 koru
             soft_alpha = cv2.GaussianBlur(dilated_mask.astype(np.float32) / 255.0, (7, 7), 2.0)[:, :, None]
             blended = img.astype(np.float32) * (1.0 - soft_alpha) + result_bgr.astype(np.float32) * soft_alpha
             return np.clip(blended, 0, 255).astype(np.uint8), f"Alan: %{area_pct} → LaMa AI Derin Doku Tamamlama"
