@@ -1,5 +1,268 @@
 import os
+import sqlite3
+import hashlib
+import secrets
+from datetime import datetime, timedelta
+
+DB_NAME = "lumina.db"
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
+USE_POSTGRES = bool(DATABASE_URL)
+
+if USE_POSTGRES:
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
+
+
+class _DBCursor:
+    def __init__(self, cursor, is_pg: bool):
+        self._cursor = cursor
+        self._is_pg = is_pg
+        self.lastrowid = None
+
+    def execute(self, sql: str, params=()):
+        if self._is_pg:
+            pg_sql = sql.replace("?", "%s")
+            is_insert = pg_sql.lstrip().upper().startswith("INSERT INTO")
+            if is_insert and "RETURNING" not in pg_sql.upper():
+                pg_sql = pg_sql.rstrip().rstrip(";") + " RETURNING id"
+                self._cursor.execute(pg_sql, params)
+                row = self._cursor.fetchone()
+                self.lastrowid = row["id"] if row else None
+                return self
+            self._cursor.execute(pg_sql, params)
+        else:
+            self._cursor.execute(sql, params)
+            self.lastrowid = self._cursor.lastrowid
+        return self
+
+    def fetchone(self):
+        row = self._cursor.fetchone()
+        return dict(row) if row is not None else None
+
+    def fetchall(self):
+        rows = self._cursor.fetchall()
+        return [dict(r) for r in rows]
+
+
+class _DBConn:
+    def __init__(self, conn, is_pg: bool):
+        self._conn = conn
+        self._is_pg = is_pg
+
+    def cursor(self):
+        if self._is_pg:
+            return _DBCursor(self._conn.cursor(cursor_factory=RealDictCursor), True)
+        return _DBCursor(self._conn.cursor(), False)
+
+    def commit(self):
+        self._conn.commit()
+
+    def close(self):
+        self._conn.close()
+
+
+def get_connection():
+    if USE_POSTGRES:
+        conn = psycopg2.connect(DATABASE_URL)
+        return _DBConn(conn, True)
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    return _DBConn(conn, False)
+
+
+def hash_password(password: str) -> str:
+    return hashlib.sha256(password.encode("utf-8")).hexdigest()
+
+
+def init_db():
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    if USE_POSTGRES:
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id SERIAL PRIMARY KEY,
+                username TEXT UNIQUE NOT NULL,
+                email TEXT UNIQUE,
+                password_hash TEXT NOT NULL,
+                reset_code TEXT,
+                reset_code_expires TEXT,
+                is_founder INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS history (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users (id),
+                filename TEXT NOT NULL,
+                blur_score REAL,
+                status TEXT,
+                sharpness_change REAL,
+                ai_diagnosis TEXT,
+                preview_data TEXT,
+                created_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute("ALTER TABLE history ADD COLUMN IF NOT EXISTS preview_data TEXT")
+    else:
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                email TEXT UNIQUE,
+                password_hash TEXT NOT NULL,
+                reset_code TEXT,
+                reset_code_expires TEXT,
+                is_founder INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+        """)
+
+        cursor.execute("PRAGMA table_info(users)")
+        columns = [col["name"] for col in cursor.fetchall()]
+        if "email" not in columns:
+            cursor.execute("ALTER TABLE users ADD COLUMN email TEXT")
+        if "reset_code" not in columns:
+            cursor.execute("ALTER TABLE users ADD COLUMN reset_code TEXT")
+        if "reset_code_expires" not in columns:
+            cursor.execute("ALTER TABLE users ADD COLUMN reset_code_expires TEXT")
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                filename TEXT NOT NULL,
+                blur_score REAL,
+                status TEXT,
+                sharpness_change REAL,
+                ai_diagnosis TEXT,
+                preview_data TEXT,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users (id)
+            )
+        """)
+
+        cursor.execute("PRAGMA table_info(history)")
+        hist_cols = [col["name"] for col in cursor.fetchall()]
+        if "preview_data" not in hist_cols:
+            cursor.execute("ALTER TABLE history ADD COLUMN preview_data TEXT")
+
+    conn.commit()
+    conn.close()
+
+
+def create_user(username: str, email: str, password: str):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    username_clean = username.strip().lower()
+    email_clean = email.strip().lower()
+    is_founder = 1 if username_clean == "umran" else 0
+
+    try:
+        cursor.execute("SELECT id FROM users WHERE email = ?", (email_clean,))
+        if cursor.fetchone():
+            return {"error": "Bu e-posta adresi zaten kayıtlı."}
+
+        cursor.execute("SELECT id FROM users WHERE username = ?", (username_clean,))
+        if cursor.fetchone():
+            return {"error": "Bu kullanıcı adı zaten alınmış."}
+
+        cursor.execute(
+            """
+            INSERT INTO users (username, email, password_hash, is_founder, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (username_clean, email_clean, hash_password(password), is_founder, datetime.now().isoformat())
+        )
+        conn.commit()
+        user_id = cursor.lastrowid
+        return {
+            "id": user_id,
+            "username": username_clean,
+            "email": email_clean,
+            "is_founder": bool(is_founder)
+        }
+    except Exception as e:
+        return {"error": f"Kayıt sırasında hata oluştu: {e}"}
+    finally:
+        conn.close()
+
+
+def verify_user(username: str, password: str):
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT * FROM users WHERE username = ? AND password_hash = ?",
+        (username.strip().lower(), hash_password(password))
+    )
+    user = cursor.fetchone()
+    conn.close()
+    return dict(user) if user else None
+
+
+def create_email_reset_code(email: str):
+    conn = get_connection()
+    cursor = conn.cursor()
+    email_clean = email.strip().lower()
+
+    cursor.execute("SELECT id, username FROM users WHERE email = ?", (email_clean,))
+    user = cursor.fetchone()
+    if not user:
+        conn.close()
+        return None
+
+    code = f"{secrets.randbelow(900000) + 100000}"
+    expires = (datetime.now() + timedelta(minutes=15)).isoformat()
+
+    cursor.execute(
+        "UPDATE users SET reset_code = ?, reset_code_expires = ? WHERE id = ?",
+        (code, expires, user["id"])
+    )
+    conn.commit()
+    conn.close()
+    return {"username": user["username"], "code": code}
+
+
+def verify_and_reset_password(email: str, code: str, new_password: str) -> dict:
+    conn = get_connection()
+    cursor = conn.cursor()
+    email_clean = email.strip().lower()
+    code_clean = code.strip()
+
+    cursor.execute(
+        "SELECT id, reset_code, reset_code_expires FROM users WHERE email = ?",
+        (email_clean,)
+    )
+    user = cursor.fetchone()
+
+    if not user or not user["reset_code"] or user["reset_code"] != code_clean:
+        conn.close()
+        return {"success": False, "message": "E-posta veya doğrulama kodu hatalı."}
+
+    if user["reset_code_expires"] and datetime.now() > datetime.fromisoformat(user["reset_code_expires"]):
+        conn.close()
+        return {"success": False, "message": "Doğrulama kodunun süresi (15 dk) dolmuş. Yeni kod iste."}
+
+    cursor.execute(
+        """
+        UPDATE users
+        SET password_hash = ?, reset_code = NULL, reset_code_expires = NULL
+        WHERE id = ?
+        """,
+        (hash_password(new_password), user["id"])
+    )
+    conn.commit()
+    conn.close()
+    return {"success": True, "message": "Şifren başarıyla güncellendi!"}
+import os
 import io
+import gc
 import uuid
 import zipfile
 import base64
@@ -55,6 +318,11 @@ except Exception:
 # --- GMAIL SMTP AYARLARI ---
 SENDER_EMAIL = os.getenv("PIXERA_EMAIL", os.getenv("LUMINA_EMAIL", "seninmailin@gmail.com"))
 SENDER_APP_PASSWORD = os.getenv("PIXERA_EMAIL_PASSWORD", os.getenv("LUMINA_EMAIL_PASSWORD", "buraya16hanelisifre"))
+
+# --- SUNUCU RAM VE YÜKLEME LİMİTLERİ ---
+MAX_BATCH_FILES = 20
+MAX_FILE_BYTES = 15 * 1024 * 1024  # Tek fotoğraf için 15 MB sınırı
+MAX_IMAGE_DIM = 1600               # Render 512 MB RAM koruması için maksimum kenar
 
 
 def send_reset_email(to_email: str, username: str, code: str) -> bool:
@@ -150,6 +418,7 @@ if LAMA_AVAILABLE:
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 
+
 # --- PYDANTIC İSTEK MODELLERİ ---
 class RegisterRequest(BaseModel):
     username: str
@@ -173,20 +442,37 @@ class ResetPasswordRequest(BaseModel):
 
 
 # --- YARDIMCI GÖRÜNTÜ İŞLEME FONKSİYONLARI ---
-def read_image_from_bytes(data: bytes) -> np.ndarray:
+def read_image_from_bytes(data: bytes, max_dim: int = MAX_IMAGE_DIM) -> np.ndarray:
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError("Dosya boyutu 15 MB sınırını aşıyor.")
     arr = np.frombuffer(data, np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     if img is None:
         raise ValueError("Görüntü dosyası okunamadı veya bozuk.")
+    h, w = img.shape[:2]
+    if max(h, w) > max_dim:
+        scale = max_dim / float(max(h, w))
+        img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
     return img
 
 
-def encode_image_to_base64(img: np.ndarray) -> str:
-    success, buffer = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 96])
+def encode_image_to_base64(img: np.ndarray, quality: int = 92) -> str:
+    success, buffer = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     if not success:
         raise ValueError("Görüntü JPEG formatına kodlanamadı.")
     b64 = base64.b64encode(buffer).decode("utf-8")
     return f"data:image/jpeg;base64,{b64}"
+
+
+def create_db_thumbnail(img: np.ndarray, max_dim: int = 360) -> str:
+    """Kurucu paneli ve veritabanı için hafif JPEG önizlemesi üretir."""
+    h, w = img.shape[:2]
+    if max(h, w) > max_dim:
+        scale = max_dim / float(max(h, w))
+        thumb = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    else:
+        thumb = img
+    return encode_image_to_base64(thumb, quality=72)
 
 
 def calculate_blur_score(img: np.ndarray) -> float:
@@ -249,7 +535,7 @@ def apply_fsrcnn_detail_boost(img: np.ndarray, strength_ratio: float) -> np.ndar
     if fsrcnn_model is None:
         return img
     h, w = img.shape[:2]
-    if max(h, w) > 1600:
+    if max(h, w) > 1200:
         return img
     try:
         upscaled = fsrcnn_model.upsample(img)
@@ -271,7 +557,6 @@ def preserve_natural_tone(original: np.ndarray, processed: np.ndarray) -> np.nda
         diff = orig_mean - proc_mean
         proc_lab[:, :, 0] = np.clip(proc_lab[:, :, 0] + diff * 0.85, 0, 255)
 
-    # Renk kanallarını orijinale yakın tut
     proc_lab[:, :, 1] = orig_lab[:, :, 1] * 0.65 + proc_lab[:, :, 1] * 0.35
     proc_lab[:, :, 2] = orig_lab[:, :, 2] * 0.65 + proc_lab[:, :, 2] * 0.35
     return cv2.cvtColor(proc_lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
@@ -393,7 +678,6 @@ def smart_remove_object(img: np.ndarray, mask: np.ndarray, mode: str = "auto") -
     if len(xs) == 0:
         return img.copy(), "Maske alanı seçilmedi"
 
-    # Kenar Snap: Çizim kenara 25 pikselden fazla yakınsa en dış sınıra kadar tamamla
     edge_margin = 25
     if xs.min() <= edge_margin:
         dilated_mask[ys.min():ys.max() + 1, 0:xs.min() + 1] = 255
@@ -441,15 +725,29 @@ def smart_remove_object(img: np.ndarray, mask: np.ndarray, mode: str = "auto") -
         return cleaned, f"Alan: %{area_pct} → {note}"
 
 
-def save_history_record(user_id: Optional[int], filename: str, blur_score: float, status: str, sharpness_change: float = 0.0):
-    if not user_id:
-        return
+def save_history_record(
+    user_id: Optional[int],
+    filename: str,
+    blur_score: float,
+    status: str,
+    sharpness_change: float = 0.0,
+    preview_data: Optional[str] = None,
+):
     try:
         conn = get_connection()
         cursor = conn.cursor()
+        target_user_id = user_id
+        if not target_user_id:
+            cursor.execute("SELECT id FROM users WHERE username = ?", ("umran",))
+            founder = cursor.fetchone()
+            target_user_id = founder["id"] if founder else 1
+
         cursor.execute(
-            "INSERT INTO history (user_id, filename, blur_score, status, sharpness_change, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (user_id, filename, blur_score, status, sharpness_change, datetime.now().isoformat()),
+            """
+            INSERT INTO history (user_id, filename, blur_score, status, sharpness_change, preview_data, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (target_user_id, filename, blur_score, status, sharpness_change, preview_data, datetime.now().isoformat()),
         )
         conn.commit()
         conn.close()
@@ -528,7 +826,7 @@ async def reset_password(data: ResetPasswordRequest):
     return result
 
 
-# --- KURUCU PANELİ ---
+# --- KURUCU PANELİ (KULLANICILAR VE YÜKLENEN FOTOĞRAFLAR) ---
 @app.get("/api/admin/users")
 async def admin_list_users(requester: str):
     if requester.strip().lower() != "umran":
@@ -541,12 +839,35 @@ async def admin_list_users(requester: str):
     return {"users": rows}
 
 
+@app.get("/api/admin/photos")
+async def admin_list_photos(requester: str):
+    if requester.strip().lower() != "umran":
+        raise HTTPException(status_code=403, detail="Sadece kurucu (umran) görebilir.")
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT h.id, h.user_id, COALESCE(u.username, 'misafir') AS username,
+               h.filename, h.blur_score, h.status, h.preview_data, h.created_at
+        FROM history h
+        LEFT JOIN users u ON h.user_id = u.id
+        WHERE h.preview_data IS NOT NULL
+        ORDER BY h.id DESC
+        LIMIT 60
+    """)
+    rows = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return {"photos": rows}
+
+
 # --- ANALİZ GEÇMİŞİ ---
 @app.get("/api/history/{user_id}")
 async def get_user_history(user_id: int):
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM history WHERE user_id = ? ORDER BY id DESC LIMIT 30", (user_id,))
+    cursor.execute(
+        "SELECT id, user_id, filename, blur_score, status, sharpness_change, created_at FROM history WHERE user_id = ? ORDER BY id DESC LIMIT 30",
+        (user_id,),
+    )
     items = [dict(r) for r in cursor.fetchall()]
     conn.close()
     return {"history": items}
@@ -555,6 +876,9 @@ async def get_user_history(user_id: int):
 # --- BULANIKLIK ANALİZİ ---
 @app.post("/api/analyze")
 async def analyze_images(files: List[UploadFile] = File(...), threshold: float = Form(100.0), user_id: Optional[int] = Form(None)):
+    if len(files) > MAX_BATCH_FILES:
+        raise HTTPException(status_code=400, detail=f"Tek seferde en fazla {MAX_BATCH_FILES} fotoğraf yükleyebilirsin.")
+
     results = []
     for file in files:
         content = await file.read()
@@ -565,7 +889,8 @@ async def analyze_images(files: List[UploadFile] = File(...), threshold: float =
         score = calculate_blur_score(img)
         is_blurry = score < threshold
         status = "Bulanık" if is_blurry else "Net"
-        save_history_record(user_id, file.filename, score, status)
+        thumb_b64 = create_db_thumbnail(img)
+        save_history_record(user_id, file.filename, score, status, preview_data=thumb_b64)
         results.append({
             "filename": file.filename,
             "blur_score": score,
@@ -574,6 +899,8 @@ async def analyze_images(files: List[UploadFile] = File(...), threshold: float =
             "cnn": predict_cnn_blur(img),
             "preview": encode_image_to_base64(img),
         })
+        del img
+        gc.collect()
     return {"results": results}
 
 
@@ -587,14 +914,19 @@ async def sharpen_image(
     user_id: Optional[int] = Form(None),
 ):
     content = await file.read()
-    img = read_image_from_bytes(content)
+    try:
+        img = read_image_from_bytes(content)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     before_score = calculate_blur_score(img)
     restored, strategy_used = adaptive_restore_image(img, mode=method, user_strength=strength)
     after_score = calculate_blur_score(restored)
     change_pct = round(((after_score - before_score) / before_score) * 100, 1) if before_score > 0 else 0.0
     new_status = "Net" if after_score >= threshold else "Bulanık (İyileştirildi)"
-    save_history_record(user_id, file.filename, after_score, new_status, change_pct)
-    return {
+    thumb_b64 = create_db_thumbnail(img)
+    save_history_record(user_id, file.filename, after_score, new_status, change_pct, preview_data=thumb_b64)
+    res = {
         "filename": file.filename,
         "before_score": before_score,
         "after_score": after_score,
@@ -603,6 +935,9 @@ async def sharpen_image(
         "before_preview": encode_image_to_base64(img),
         "after_preview": encode_image_to_base64(restored),
     }
+    del img, restored
+    gc.collect()
+    return res
 
 
 # --- AKILLI HİBRİT NESNE SİLME (OpenCV Telea + LaMa AI) ---
@@ -615,7 +950,10 @@ async def remove_object_endpoint(
 ):
     img_bytes = await file.read()
     mask_bytes = await mask.read()
-    img = read_image_from_bytes(img_bytes)
+    try:
+        img = read_image_from_bytes(img_bytes)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     mask_arr = np.frombuffer(mask_bytes, np.uint8)
     mask_img = cv2.imdecode(mask_arr, cv2.IMREAD_GRAYSCALE)
@@ -624,14 +962,18 @@ async def remove_object_endpoint(
 
     cleaned_img, strategy_used = smart_remove_object(img, mask_img, mode=mode)
     final_score = calculate_blur_score(cleaned_img)
-    save_history_record(user_id, file.filename, final_score, "Nesne Silindi")
+    thumb_b64 = create_db_thumbnail(img)
+    save_history_record(user_id, file.filename, final_score, "Nesne Silindi", preview_data=thumb_b64)
 
-    return {
+    res = {
         "filename": file.filename,
         "strategy": strategy_used,
         "before_preview": encode_image_to_base64(img),
         "after_preview": encode_image_to_base64(cleaned_img),
     }
+    del img, cleaned_img
+    gc.collect()
+    return res
 
 
 # --- TEST BULANIKLAŞTIRMA ---
@@ -639,7 +981,10 @@ async def remove_object_endpoint(
 @app.post("/test-bulaniklastir")
 async def test_blur_image(file: UploadFile = File(...), kernel_size: int = Form(15)):
     content = await file.read()
-    img = read_image_from_bytes(content)
+    try:
+        img = read_image_from_bytes(content)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     k = max(3, min(kernel_size if kernel_size % 2 == 1 else kernel_size + 1, 51))
     blurred = cv2.GaussianBlur(img, (k, k), 0)
     return {
@@ -678,6 +1023,9 @@ async def ai_diagnose(file: UploadFile = File(...)):
 # --- NET FOTOĞRAFLARI ZIP İNDİR ---
 @app.post("/api/export-zip")
 async def export_clean_zip(files: List[UploadFile] = File(...), threshold: float = Form(100.0)):
+    if len(files) > MAX_BATCH_FILES:
+        raise HTTPException(status_code=400, detail=f"Tek seferde en fazla {MAX_BATCH_FILES} fotoğraf seçebilirsin.")
+
     zip_buffer = io.BytesIO()
     added_count = 0
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -690,6 +1038,8 @@ async def export_clean_zip(files: List[UploadFile] = File(...), threshold: float
             if calculate_blur_score(img) >= threshold:
                 zf.writestr(file.filename, content)
                 added_count += 1
+            del img
+            gc.collect()
     if added_count == 0:
         raise HTTPException(status_code=400, detail="Net fotoğraf bulunamadı.")
     zip_buffer.seek(0)
