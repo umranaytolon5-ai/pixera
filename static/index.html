@@ -1,0 +1,1283 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lumina Studio | Yapay Zeka Bulanıklık Analizi</title>
+    <style>
+        :root {
+            --bg-gradient: linear-gradient(135deg, #fdf4ff 0%, #f3e8ff 45%, #e0f2fe 100%);
+            --card-bg: rgba(255, 255, 255, 0.92);
+            --primary: #8b5cf6;
+            --text-main: #1f2937;
+            --text-muted: #6b7280;
+            --border-soft: #e9d5ff;
+            --shadow-soft: 0 10px 30px rgba(139, 92, 246, 0.12);
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+        }
+
+        body {
+            min-height: 100vh;
+            background: var(--bg-gradient);
+            color: var(--text-main);
+            padding: 20px;
+        }
+
+        .auth-wrapper {
+            min-height: calc(100vh - 40px);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .auth-card {
+            width: 100%;
+            max-width: 420px;
+            background: var(--card-bg);
+            border: 1px solid var(--border-soft);
+            border-radius: 24px;
+            padding: 32px;
+            box-shadow: var(--shadow-soft);
+        }
+
+        .brand-logo {
+            text-align: center;
+            margin-bottom: 20px;
+        }
+
+        .brand-logo h1 {
+            font-size: 1.75rem;
+            color: #7c3aed;
+        }
+
+        .brand-logo p {
+            font-size: 0.88rem;
+            color: var(--text-muted);
+            margin-top: 4px;
+        }
+
+        .auth-card h2 {
+            font-size: 1.18rem;
+            margin-bottom: 16px;
+            color: #4c1d95;
+            text-align: center;
+        }
+
+        .form-group {
+            margin-bottom: 13px;
+        }
+
+        .form-group label {
+            display: block;
+            font-size: 0.82rem;
+            font-weight: 600;
+            color: #4b5563;
+            margin-bottom: 5px;
+        }
+
+        input[type="text"],
+        input[type="email"],
+        input[type="password"],
+        input[type="number"],
+        input[type="file"],
+        select {
+            width: 100%;
+            padding: 10px 14px;
+            border: 1.5px solid #e5e7eb;
+            border-radius: 12px;
+            font-size: 0.95rem;
+            background: #ffffff;
+            color: var(--text-main);
+        }
+
+        input:focus, select:focus {
+            outline: none;
+            border-color: var(--primary);
+        }
+
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 11px 18px;
+            border: none;
+            border-radius: 12px;
+            font-size: 0.95rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .btn:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .btn-primary {
+            width: 100%;
+            background: linear-gradient(135deg, #8b5cf6, #ec4899);
+            color: white;
+        }
+
+        .btn-secondary {
+            background: #f3e8ff;
+            color: #6d28d9;
+        }
+
+        .btn-mint {
+            background: #d1fae5;
+            color: #065f46;
+        }
+
+        .info-banner {
+            display: none;
+            margin-bottom: 14px;
+            padding: 10px 12px;
+            border-radius: 12px;
+            font-size: 0.85rem;
+            background: #ecfdf5;
+            color: #065f46;
+            border: 1px solid #a7f3d0;
+            text-align: center;
+        }
+
+        .auth-links {
+            margin-top: 16px;
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.85rem;
+        }
+
+        .auth-links a {
+            text-decoration: none;
+            font-weight: 600;
+        }
+
+        #app-container {
+            display: none;
+            max-width: 1150px;
+            margin: 0 auto;
+        }
+
+        .topbar {
+            background: var(--card-bg);
+            border: 1px solid var(--border-soft);
+            border-radius: 20px;
+            padding: 16px 24px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            box-shadow: var(--shadow-soft);
+            margin-bottom: 20px;
+        }
+
+        .topbar-left h1 {
+            font-size: 1.4rem;
+            color: #7c3aed;
+        }
+
+        .topbar-right {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .user-badge {
+            background: #f3e8ff;
+            color: #5b21b6;
+            padding: 7px 14px;
+            border-radius: 999px;
+            font-size: 0.85rem;
+            font-weight: 600;
+        }
+
+        .tabs {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 20px;
+        }
+
+        .tab-btn {
+            padding: 10px 18px;
+            border-radius: 14px;
+            border: 1px solid var(--border-soft);
+            background: rgba(255, 255, 255, 0.78);
+            color: #4b5563;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .tab-btn.active {
+            background: linear-gradient(135deg, #8b5cf6, #ec4899);
+            color: white;
+            border-color: transparent;
+        }
+
+        .panel {
+            display: none;
+            background: var(--card-bg);
+            border: 1px solid var(--border-soft);
+            border-radius: 22px;
+            padding: 24px;
+            box-shadow: var(--shadow-soft);
+        }
+
+        .panel.active {
+            display: block;
+        }
+
+        .panel-title {
+            font-size: 1.15rem;
+            color: #4c1d95;
+            margin-bottom: 14px;
+        }
+
+        .controls-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            align-items: flex-end;
+            margin-bottom: 18px;
+            background: #faf5ff;
+            padding: 16px;
+            border-radius: 16px;
+            border: 1px solid #f3e8ff;
+        }
+
+        .control-item {
+            flex: 1;
+            min-width: 180px;
+        }
+
+        .control-item label {
+            display: block;
+            font-size: 0.82rem;
+            font-weight: 600;
+            color: #5b21b6;
+            margin-bottom: 6px;
+        }
+
+        .results-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+            gap: 16px;
+            margin-top: 16px;
+        }
+
+        .result-card {
+            background: white;
+            border: 1px solid #f3e8ff;
+            border-radius: 16px;
+            padding: 14px;
+        }
+
+        .result-card img {
+            width: 100%;
+            height: 180px;
+            object-fit: cover;
+            border-radius: 12px;
+            margin-bottom: 10px;
+        }
+
+        .badge {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            font-weight: 700;
+        }
+
+        .badge-net { background: #d1fae5; color: #065f46; }
+        .badge-blur { background: #fee2e2; color: #991b1b; }
+        .badge-cnn { background: #e0e7ff; color: #3730a3; margin-left: 4px; }
+
+        .compare-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 20px;
+            margin-top: 18px;
+        }
+
+        .compare-box {
+            background: white;
+            border: 1px solid #f3e8ff;
+            border-radius: 16px;
+            padding: 14px;
+            text-align: center;
+        }
+
+        .compare-box img {
+            width: 100%;
+            max-height: 320px;
+            object-fit: contain;
+            border-radius: 12px;
+            margin: 10px 0;
+            background: #f9fafb;
+        }
+
+        .strategy-pill {
+            display: inline-block;
+            background: #f3e8ff;
+            color: #6d28d9;
+            padding: 6px 14px;
+            border-radius: 999px;
+            font-size: 0.84rem;
+            font-weight: 600;
+            margin-top: 6px;
+        }
+
+        .canvas-stage {
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            background: #faf5ff;
+            border: 1px dashed #d8b4fe;
+            border-radius: 16px;
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+
+        .canvas-wrapper {
+            position: relative;
+            display: inline-block;
+            max-width: 100%;
+            border-radius: 12px;
+            overflow: hidden;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+            touch-action: none;
+        }
+
+        .canvas-wrapper img {
+            display: block;
+            max-width: 100%;
+            max-height: 460px;
+            user-select: none;
+            pointer-events: none;
+        }
+
+        .canvas-wrapper canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            cursor: crosshair;
+        }
+
+        .diagnosis-box {
+            margin-top: 16px;
+            padding: 18px;
+            background: #f5f3ff;
+            border-left: 4px solid #8b5cf6;
+            border-radius: 12px;
+            white-space: pre-wrap;
+            line-height: 1.6;
+            font-size: 0.94rem;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 12px;
+            background: white;
+            border-radius: 12px;
+            overflow: hidden;
+        }
+
+        th, td {
+            padding: 11px 14px;
+            text-align: left;
+            border-bottom: 1px solid #f3e8ff;
+            font-size: 0.88rem;
+        }
+
+        th {
+            background: #f3e8ff;
+            color: #4c1d95;
+        }
+    </style>
+</head>
+<body>
+    <div id="global-toast" style="display:none; position:fixed; top:20px; right:20px; z-index:9999; max-width:380px; padding:14px 18px; border-radius:14px; font-size:0.9rem; font-weight:600; box-shadow:0 10px 25px rgba(0,0,0,0.15); border:1px solid #fecaca; background:#fef2f2; color:#991b1b;"></div>
+
+    <div id="auth-wrapper" class="auth-wrapper">
+        <div class="auth-card">
+            <div class="brand-logo">
+                <h1>Lumina Studio</h1>
+                <p>Yapay Zeka Görüntü Bulanıklık ve Netleştirme Stüdyosu</p>
+            </div>
+
+            <h2 id="auth-title">Hesabına Giriş Yap</h2>
+            <div id="auth-banner" class="info-banner"></div>
+
+            <!-- GİRİŞ / KAYIT FORMU -->
+            <form id="auth-form">
+                <div class="form-group">
+                    <label for="auth-username">Kullanıcı Adı</label>
+                    <input type="text" id="auth-username" placeholder="Örn: umran" required>
+                </div>
+                <div class="form-group" id="email-group" style="display: none;">
+                    <label for="auth-email">E-posta Adresi (Şifre sıfırlama için)</label>
+                    <input type="email" id="auth-email" placeholder="ornek@gmail.com">
+                </div>
+                <div class="form-group">
+                    <label for="auth-password">Şifre</label>
+                    <input type="password" id="auth-password" placeholder="••••••" required>
+                </div>
+                <button type="submit" id="auth-submit-btn" class="btn btn-primary">Giriş Yap</button>
+            </form>
+
+            <!-- E-POSTA İLE ŞİFRE SIFIRLAMA (ADIM 1: KOD GÖNDER) -->
+            <form id="forgot-form" style="display: none;">
+                <p style="font-size: 0.84rem; color: #6b7280; margin-bottom: 12px; text-align: center;">
+                    Kayıtlı e-posta adresini yaz, 6 haneli doğrulama kodunu mail olarak gönderelim.
+                </p>
+                <div class="form-group">
+                    <label for="forgot-email">Kayıtlı E-posta Adresin</label>
+                    <input type="email" id="forgot-email" placeholder="ornek@gmail.com" required>
+                </div>
+                <button type="submit" id="send-code-btn" class="btn btn-primary">Doğrulama Kodu Gönder</button>
+            </form>
+
+            <!-- E-POSTA İLE ŞİFRE SIFIRLAMA (ADIM 2: KODU GİR VE YENİLE) -->
+            <form id="reset-form" style="display: none;">
+                <div class="form-group">
+                    <label for="reset-code">Mailine Gelen 6 Haneli Kod</label>
+                    <input type="text" id="reset-code" placeholder="Örn: 482910" maxlength="6" required>
+                </div>
+                <div class="form-group">
+                    <label for="reset-new-password">Yeni Şifren</label>
+                    <input type="password" id="reset-new-password" placeholder="En az 4 karakter" required>
+                </div>
+                <button type="submit" id="confirm-reset-btn" class="btn btn-primary">Şifremi Güncelle</button>
+            </form>
+
+            <div class="auth-links">
+                <a href="#" id="toggle-auth-mode" style="color: #7c3aed;">Hesabın yok mu? Kayıt Ol</a>
+                <a href="#" id="toggle-reset-mode" style="color: #db2777;">Şifremi Unuttum</a>
+            </div>
+        </div>
+    </div>
+
+    <div id="app-container">
+        <header class="topbar">
+            <div class="topbar-left">
+                <h1>Lumina Studio</h1>
+            </div>
+            <div class="topbar-right">
+                <span class="user-badge" id="user-display"></span>
+                <button type="button" class="btn btn-secondary" id="logout-btn" style="padding: 7px 14px; font-size: 0.85rem; color: #be185d;">
+                    Çıkış Yap
+                </button>
+            </div>
+        </header>
+
+        <nav class="tabs">
+            <button type="button" class="tab-btn active" data-tab="tab-analyze">Toplu Bulanıklık Analizi</button>
+            <button type="button" class="tab-btn" data-tab="tab-sharpen">Görüntü Netleştirme</button>
+            <button type="button" class="tab-btn" data-tab="tab-remove">Nesne Silme</button>
+            <button type="button" class="tab-btn" data-tab="tab-testblur">Test Bulanıklaştırma</button>
+            <button type="button" class="tab-btn" data-tab="tab-ai">Gemini AI Teşhis</button>
+            <button type="button" class="tab-btn" data-tab="tab-history">Analiz Geçmişim</button>
+            <button type="button" class="tab-btn" data-tab="tab-admin" id="admin-tab-btn" style="display: none;">Kurucu Paneli</button>
+        </nav>
+
+        <section id="tab-analyze" class="panel active">
+            <h3 class="panel-title">Toplu Fotoğraf Bulanıklık Analizi ve ZIP Ayıklama</h3>
+            <div class="controls-row">
+                <div class="control-item">
+                    <label>Fotoğrafları Seç (Çoklu Seçim)</label>
+                    <input type="file" id="analyze-files" accept="image/*" multiple>
+                </div>
+                <div class="control-item" style="max-width: 180px;">
+                    <label>Netlik Eşiği (Laplacian)</label>
+                    <input type="number" id="analyze-threshold" value="100" min="10" max="2000">
+                </div>
+                <div>
+                    <button type="button" class="btn btn-primary" id="run-analyze-btn">Analiz Et</button>
+                </div>
+                <div>
+                    <button type="button" class="btn btn-mint" id="export-zip-btn">Net Olanları ZIP İndir</button>
+                </div>
+            </div>
+            <div id="analyze-results" class="results-grid"></div>
+        </section>
+
+        <section id="tab-sharpen" class="panel">
+            <h3 class="panel-title">Yapay Zeka ve Adaptif Kenar Netleştirme</h3>
+            <div class="controls-row">
+                <div class="control-item">
+                    <label>Bulanık Fotoğraf Seç</label>
+                    <input type="file" id="sharpen-file" accept="image/*">
+                </div>
+                <div class="control-item" style="max-width: 250px;">
+                    <label>Netleştirme Yöntemi</label>
+                    <select id="sharpen-method">
+                        <option value="auto">Otomatik (Bulanıklık Oranına Göre)</option>
+                        <option value="deconv">Odak Geri Kazanımı (Ters Evrişim)</option>
+                        <option value="nafnet">NAFNet AI Deblur</option>
+                    </select>
+                </div>
+                <div class="control-item" style="max-width: 160px;">
+                    <label>İyileştirme Gücü (1-5)</label>
+                    <input type="number" id="sharpen-strength" value="3" min="1" max="5">
+                </div>
+                <div>
+                    <button type="button" class="btn btn-primary" id="run-sharpen-btn">Netleştir</button>
+                </div>
+            </div>
+            <div id="sharpen-output"></div>
+        </section>
+
+        <section id="tab-remove" class="panel">
+            <h3 class="panel-title">Akıllı Hibrit Nesne Silme (Küçük Alan: OpenCV • Büyük Alan: LaMa AI)</h3>
+            <div class="controls-row">
+                <div class="control-item">
+                    <label>Düzenlenecek Fotoğrafı Seç</label>
+                    <input type="file" id="remove-file" accept="image/*">
+                </div>
+                <div class="control-item" style="max-width: 170px;">
+                    <label>Fırça Kalınlığı (<span id="brush-size-label">24</span> px)</label>
+                    <input type="range" id="brush-size" min="6" max="80" value="24" style="width: 100%; accent-color: #8b5cf6;">
+                </div>
+                <div class="control-item" style="max-width: 230px;">
+                    <label>Silme Motoru</label>
+                    <select id="remove-mode">
+                        <option value="auto">Otomatik Karar (Alana Göre)</option>
+                        <option value="opencv">Hızlı OpenCV (Küçük Nesne)</option>
+                        <option value="lama">LaMa AI (Büyük Nesne)</option>
+                    </select>
+                </div>
+                <div>
+                    <button type="button" class="btn btn-secondary" id="clear-mask-btn">Çizimi Temizle</button>
+                </div>
+                <div>
+                    <button type="button" class="btn btn-primary" id="run-remove-btn">Nesneyi Sil</button>
+                </div>
+            </div>
+
+            <div id="remove-canvas-stage" class="canvas-stage">
+                <p style="font-size: 0.85rem; color: #6b21a8; margin-bottom: 10px; font-weight: 600;">
+                    Silmek istediğin nesnenin üzerini fırçayla boya:
+                </p>
+                <div class="canvas-wrapper">
+                    <img id="remove-preview-img" alt="Önizleme">
+                    <canvas id="remove-mask-canvas"></canvas>
+                </div>
+            </div>
+
+            <div id="remove-output"></div>
+        </section>
+
+        <section id="tab-testblur" class="panel">
+            <h3 class="panel-title">Test Amaçlı Kontrollü Bulanıklaştırma</h3>
+            <div class="controls-row">
+                <div class="control-item">
+                    <label>Net Bir Fotoğraf Seç</label>
+                    <input type="file" id="testblur-file" accept="image/*">
+                </div>
+                <div class="control-item" style="max-width: 200px;">
+                    <label>Bulanıklık Şiddeti (Kernel)</label>
+                    <input type="number" id="testblur-kernel" value="15" min="3" max="51" step="2">
+                </div>
+                <div>
+                    <button type="button" class="btn btn-primary" id="run-testblur-btn">Bulanıklaştır</button>
+                </div>
+            </div>
+            <div id="testblur-output"></div>
+        </section>
+
+        <section id="tab-ai" class="panel">
+            <h3 class="panel-title">Gemini AI Görsel Kalite ve Bulanıklık Teşhisi</h3>
+            <div class="controls-row">
+                <div class="control-item">
+                    <label>İncelenecek Fotoğraf</label>
+                    <input type="file" id="ai-file" accept="image/*">
+                </div>
+                <div>
+                    <button type="button" class="btn btn-primary" id="run-ai-btn">AI ile Teşhis Et</button>
+                </div>
+            </div>
+            <div id="ai-output"></div>
+        </section>
+
+        <section id="tab-history" class="panel">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+                <h3 class="panel-title">Son İşlem Geçmişim</h3>
+                <button type="button" class="btn btn-secondary" id="refresh-history-btn">Yenile</button>
+            </div>
+            <div id="history-output"></div>
+        </section>
+
+        <section id="tab-admin" class="panel">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+                <h3 class="panel-title">Kurucu Yönetim Paneli (Kayıtlı Kullanıcılar)</h3>
+                <button type="button" class="btn btn-secondary" id="refresh-admin-btn">Listeyi Yenile</button>
+            </div>
+            <div id="admin-users-output"></div>
+        </section>
+    </div>
+    <script>
+        let currentUser = null;
+        let isRegisterMode = false;
+        let isResetMode = false;
+        let pendingResetEmail = "";
+
+        const authWrapper = document.getElementById("auth-wrapper");
+        const appContainer = document.getElementById("app-container");
+        const authTitle = document.getElementById("auth-title");
+        const authBanner = document.getElementById("auth-banner");
+        const authForm = document.getElementById("auth-form");
+        const emailGroup = document.getElementById("email-group");
+        const authEmailInput = document.getElementById("auth-email");
+        const forgotForm = document.getElementById("forgot-form");
+        const resetForm = document.getElementById("reset-form");
+        const authSubmitBtn = document.getElementById("auth-submit-btn");
+        const toggleAuthLink = document.getElementById("toggle-auth-mode");
+        const toggleResetLink = document.getElementById("toggle-reset-mode");
+
+        function showBanner(msg, isError = false) {
+            authBanner.textContent = msg;
+            authBanner.style.display = "block";
+            authBanner.style.background = isError ? "#fef2f2" : "#ecfdf5";
+            authBanner.style.color = isError ? "#991b1b" : "#065f46";
+            authBanner.style.borderColor = isError ? "#fecaca" : "#a7f3d0";
+        }
+
+        function hideBanner() {
+            authBanner.style.display = "none";
+        }
+
+        let toastTimer = null;
+        function showAppAlert(msg, isError = true) {
+            const toast = document.getElementById("global-toast");
+            if (!toast) return alert(msg);
+            toast.textContent = (isError ? "⚠️ " : "✅ ") + msg;
+            toast.style.background = isError ? "#fef2f2" : "#ecfdf5";
+            toast.style.color = isError ? "#991b1b" : "#065f46";
+            toast.style.borderColor = isError ? "#fecaca" : "#a7f3d0";
+            toast.style.display = "block";
+            clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => { toast.style.display = "none"; }, 5500);
+        }
+
+        async function safeFetchJson(url, options) {
+            try {
+                const res = await fetch(url, options);
+                const text = await res.text();
+                let data = {};
+                try {
+                    data = text ? JSON.parse(text) : {};
+                } catch (err) {
+                    data = { detail: text || `Sunucu hatası (Kod: ${res.status})` };
+                }
+                if (!res.ok) {
+                    const errMsg = data.detail || `İşlem başarısız oldu (Hata kodu: ${res.status})`;
+                    showAppAlert(errMsg, true);
+                }
+                return { ok: res.ok, status: res.status, data };
+            } catch (networkErr) {
+                const msg = "Sunucuya bağlanılamadı. Arka uç sunucusunun çalıştığından emin ol.";
+                showAppAlert(msg, true);
+                return { ok: false, status: 0, data: { detail: msg } };
+            }
+        }
+
+        function formatDateSafe(dateStr) {
+            if (!dateStr) return "-";
+            const d = new Date(dateStr);
+            return isNaN(d.getTime()) ? String(dateStr) : d.toLocaleString("tr-TR");
+        }
+
+        window.addEventListener("DOMContentLoaded", () => {
+            const saved = localStorage.getItem("lumina_user");
+            if (saved) {
+                try {
+                    const parsed = JSON.parse(saved);
+                    if (parsed && parsed.username) enterStudio(parsed);
+                } catch (e) {
+                    localStorage.removeItem("lumina_user");
+                }
+            }
+        });
+
+        function enterStudio(user) {
+            currentUser = user;
+            authWrapper.style.display = "none";
+            appContainer.style.display = "block";
+
+            document.getElementById("user-display").textContent =
+                "@" + user.username + (user.is_founder ? " (Kurucu)" : "");
+
+            document.getElementById("admin-tab-btn").style.display =
+                user.is_founder ? "inline-block" : "none";
+
+            loadHistory();
+        }
+
+        // Giriş <-> Kayıt Geçişi
+        toggleAuthLink.addEventListener("click", (e) => {
+            e.preventDefault();
+            hideBanner();
+            isResetMode = false;
+            isRegisterMode = !isRegisterMode;
+
+            forgotForm.style.display = "none";
+            resetForm.style.display = "none";
+            authForm.style.display = "block";
+
+            emailGroup.style.display = isRegisterMode ? "block" : "none";
+            authEmailInput.required = isRegisterMode;
+
+            authTitle.textContent = isRegisterMode ? "Yeni Hesap Oluştur" : "Hesabına Giriş Yap";
+            authSubmitBtn.textContent = isRegisterMode ? "Kayıt Ol" : "Giriş Yap";
+            toggleAuthLink.textContent = isRegisterMode ? "Zaten hesabın var mı? Giriş Yap" : "Hesabın yok mu? Kayıt Ol";
+            toggleResetLink.textContent = "Şifremi Unuttum";
+        });
+
+        // Şifremi Unuttum Geçişi
+        toggleResetLink.addEventListener("click", (e) => {
+            e.preventDefault();
+            hideBanner();
+            isResetMode = !isResetMode;
+
+            if (isResetMode) {
+                authForm.style.display = "none";
+                resetForm.style.display = "none";
+                forgotForm.style.display = "block";
+                authTitle.textContent = "Şifre Sıfırlama";
+                toggleResetLink.textContent = "Giriş Ekranına Dön";
+            } else {
+                forgotForm.style.display = "none";
+                resetForm.style.display = "none";
+                authForm.style.display = "block";
+                isRegisterMode = false;
+                emailGroup.style.display = "none";
+                authEmailInput.required = false;
+                authTitle.textContent = "Hesabına Giriş Yap";
+                authSubmitBtn.textContent = "Giriş Yap";
+                toggleAuthLink.textContent = "Hesabın yok mu? Kayıt Ol";
+                toggleResetLink.textContent = "Şifremi Unuttum";
+            }
+        });
+
+        // Giriş veya Kayıt
+        authForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            hideBanner();
+            const username = document.getElementById("auth-username").value.trim();
+            const email = authEmailInput.value.trim();
+            const password = document.getElementById("auth-password").value;
+
+            const endpoint = isRegisterMode ? "/api/register" : "/api/login";
+            const payload = isRegisterMode ? { username, email, password } : { username, password };
+
+            try {
+                const { ok, data } = await safeFetchJson(endpoint, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!ok) {
+                    showBanner(data.detail || "İşlem başarısız.", true);
+                    return;
+                }
+
+                localStorage.setItem("lumina_user", JSON.stringify(data.user));
+                enterStudio(data.user);
+            } catch (err) {
+                showBanner("Sunucuya bağlanılamadı: " + err.message, true);
+            }
+        });
+
+        // Şifremi Unuttum Adım 1: E-postaya 6 Haneli Kod Gönder
+        forgotForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            hideBanner();
+            const email = document.getElementById("forgot-email").value.trim();
+            const btn = document.getElementById("send-code-btn");
+            btn.disabled = true;
+            btn.textContent = "Mail Gönderiliyor...";
+
+            try {
+                const { ok, data } = await safeFetchJson("/api/forgot-password", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ email })
+                });
+
+                btn.disabled = false;
+                btn.textContent = "Doğrulama Kodu Gönder";
+
+                if (!ok) {
+                    showBanner(data.detail || "Kod gönderilemedi.", true);
+                    return;
+                }
+
+                pendingResetEmail = email;
+                forgotForm.style.display = "none";
+                resetForm.style.display = "block";
+                showBanner(data.message || "Kod e-posta adresine gönderildi!");
+            } catch (err) {
+                btn.disabled = false;
+                btn.textContent = "Doğrulama Kodu Gönder";
+                showBanner("Bağlantı hatası: " + err.message, true);
+            }
+        });
+
+        // Şifremi Unuttum Adım 2: Kodu Doğrula ve Şifreyi Değiştir
+        resetForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            hideBanner();
+            const code = document.getElementById("reset-code").value.trim();
+            const new_password = document.getElementById("reset-new-password").value;
+
+            try {
+                const { ok, data } = await safeFetchJson("/api/reset-password", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ email: pendingResetEmail, code, new_password })
+                });
+
+                if (!ok) {
+                    showBanner(data.detail || "Şifre güncellenemedi.", true);
+                    return;
+                }
+
+                resetForm.reset();
+                forgotForm.reset();
+                resetForm.style.display = "none";
+                authForm.style.display = "block";
+                isResetMode = false;
+                isRegisterMode = false;
+                emailGroup.style.display = "none";
+                authTitle.textContent = "Hesabına Giriş Yap";
+                authSubmitBtn.textContent = "Giriş Yap";
+                toggleResetLink.textContent = "Şifremi Unuttum";
+                showBanner("Şifren başarıyla güncellendi! Yeni şifrenle giriş yapabilirsin.");
+            } catch (err) {
+                showBanner("Bağlantı hatası: " + err.message, true);
+            }
+        });
+
+        document.getElementById("logout-btn").addEventListener("click", () => {
+            localStorage.removeItem("lumina_user");
+            currentUser = null;
+            appContainer.style.display = "none";
+            authWrapper.style.display = "flex";
+            hideBanner();
+            authForm.reset();
+        });
+
+        document.querySelectorAll(".tab-btn").forEach((btn) => {
+            btn.addEventListener("click", () => {
+                document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+                document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+                btn.classList.add("active");
+                const targetPanel = document.getElementById(btn.dataset.tab);
+                if (targetPanel) targetPanel.classList.add("active");
+
+                if (btn.dataset.tab === "tab-history") loadHistory();
+                if (btn.dataset.tab === "tab-admin") loadAdminUsers();
+            });
+        });
+
+        document.getElementById("run-analyze-btn").addEventListener("click", async () => {
+            const files = document.getElementById("analyze-files").files;
+            const threshold = document.getElementById("analyze-threshold").value;
+            if (!files.length) return showAppAlert("Lütfen en az bir fotoğraf seç.", true);
+
+            const formData = new FormData();
+            for (const f of files) formData.append("files", f);
+            formData.append("threshold", threshold);
+            if (currentUser && currentUser.id) formData.append("user_id", currentUser.id);
+
+            const container = document.getElementById("analyze-results");
+            container.innerHTML = "<p>Analiz ediliyor...</p>";
+
+            try {
+                const { ok, data } = await safeFetchJson("/api/analyze", { method: "POST", body: formData });
+                if (!ok) {
+                    container.innerHTML = "<p style='color:#be185d;'>" + (data.detail || "Analiz başarısız.") + "</p>";
+                    return;
+                }
+                const results = data.results || [];
+                container.innerHTML = results.map(item => `
+                    <div class="result-card">
+                        <img src="${item.preview}" alt="${item.filename}">
+                        <div style="font-weight: 600; font-size: 0.9rem; margin-bottom: 6px; word-break: break-all;">${item.filename}</div>
+                        <div>
+                            <span class="badge ${item.is_blurry ? 'badge-blur' : 'badge-net'}">${item.status} (${item.blur_score})</span>
+                            ${item.cnn ? `<span class="badge badge-cnn">${item.cnn.label} %${item.cnn.confidence}</span>` : ""}
+                        </div>
+                    </div>
+                `).join("");
+            } catch (err) {
+                container.innerHTML = "<p style='color:#be185d;'>Hata: " + err.message + "</p>";
+            }
+        });
+
+        document.getElementById("export-zip-btn").addEventListener("click", async () => {
+            const files = document.getElementById("analyze-files").files;
+            const threshold = document.getElementById("analyze-threshold").value;
+            if (!files.length) return showAppAlert("Önce fotoğrafları seçmelisin.", true);
+
+            const formData = new FormData();
+            for (const f of files) formData.append("files", f);
+            formData.append("threshold", threshold);
+
+            try {
+                const res = await fetch("/api/export-zip", { method: "POST", body: formData });
+                if (!res.ok) {
+                    const errText = await res.text();
+                    let msg = "ZIP oluşturulamadı.";
+                    try { msg = JSON.parse(errText).detail || msg; } catch (e) {}
+                    return showAppAlert(msg, true);
+                }
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = "lumina_net_fotograflar.zip";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+                showAppAlert("Net fotoğraflar ZIP olarak indirildi!", false);
+            } catch (err) {
+                showAppAlert("ZIP indirme hatası: " + err.message, true);
+            }
+        });
+
+        document.getElementById("run-sharpen-btn").addEventListener("click", async () => {
+            const fileInput = document.getElementById("sharpen-file");
+            const method = document.getElementById("sharpen-method").value;
+            const strength = document.getElementById("sharpen-strength").value;
+            if (!fileInput.files.length) return showAppAlert("Lütfen bir fotoğraf seç.", true);
+
+            const formData = new FormData();
+            formData.append("file", fileInput.files[0]);
+            formData.append("method", method);
+            formData.append("strength", strength);
+            if (currentUser && currentUser.id) formData.append("user_id", currentUser.id);
+
+            const out = document.getElementById("sharpen-output");
+            out.innerHTML = "<p>Görüntü netleştiriliyor...</p>";
+
+            try {
+                const { ok, data } = await safeFetchJson("/api/sharpen", { method: "POST", body: formData });
+                if (!ok) {
+                    out.innerHTML = "<p style='color:#be185d;'>" + (data.detail || "Hata oluştu.") + "</p>";
+                    return;
+                }
+                out.innerHTML = `
+                    ${data.strategy ? `<div style="text-align:center;"><span class="strategy-pill">${data.strategy}</span></div>` : ""}
+                    <div class="compare-grid">
+                        <div class="compare-box">
+                            <strong>Önceki Hali (Skor: ${data.before_score})</strong>
+                            <img src="${data.before_preview}" alt="Önce">
+                        </div>
+                        <div class="compare-box">
+                            <strong>Netleştirilmiş Hali (Skor: ${data.after_score} | Değişim: %${data.sharpness_change})</strong>
+                            <img src="${data.after_preview}" alt="Sonra">
+                            <a href="${data.after_preview}" download="net_${data.filename}" class="btn btn-mint" style="text-decoration: none; margin-top: 6px;">İndir</a>
+                        </div>
+                    </div>
+                `;
+            } catch (err) {
+                out.innerHTML = "<p style='color:#be185d;'>Hata: " + err.message + "</p>";
+            }
+        });
+
+        // --- NESNE SİLME TUVAL VE FIRÇA MANTIĞI ---
+        const removeFileInput = document.getElementById("remove-file");
+        const removeStage = document.getElementById("remove-canvas-stage");
+        const removePreviewImg = document.getElementById("remove-preview-img");
+        const maskCanvas = document.getElementById("remove-mask-canvas");
+        const maskCtx = maskCanvas.getContext("2d");
+        const brushSlider = document.getElementById("brush-size");
+        const brushLabel = document.getElementById("brush-size-label");
+
+        let isDrawingMask = false;
+        let hasMaskDrawn = false;
+
+        brushSlider.addEventListener("input", () => {
+            brushLabel.textContent = brushSlider.value;
+        });
+
+        removeFileInput.addEventListener("change", () => {
+            const file = removeFileInput.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (ev) => {
+                removePreviewImg.onload = () => {
+                    maskCanvas.width = removePreviewImg.naturalWidth;
+                    maskCanvas.height = removePreviewImg.naturalHeight;
+                    maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+                    hasMaskDrawn = false;
+                    removeStage.style.display = "flex";
+                    document.getElementById("remove-output").innerHTML = "";
+                };
+                removePreviewImg.src = ev.target.result;
+            };
+            reader.readAsDataURL(file);
+        });
+
+        function getCanvasCoords(e) {
+            const rect = maskCanvas.getBoundingClientRect();
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+            const scaleX = maskCanvas.width / rect.width;
+            const scaleY = maskCanvas.height / rect.height;
+            return {
+                x: (clientX - rect.left) * scaleX,
+                y: (clientY - rect.top) * scaleY,
+                scale: scaleX
+            };
+        }
+
+        function startDraw(e) {
+            e.preventDefault();
+            isDrawingMask = true;
+            drawStroke(e);
+        }
+
+        function drawStroke(e) {
+            if (!isDrawingMask) return;
+            e.preventDefault();
+            const { x, y, scale } = getCanvasCoords(e);
+            const radius = (parseInt(brushSlider.value, 10) * scale) / 2;
+            maskCtx.fillStyle = "rgba(236, 72, 153, 0.72)";
+            maskCtx.beginPath();
+            maskCtx.arc(x, y, Math.max(2, radius), 0, Math.PI * 2);
+            maskCtx.fill();
+            hasMaskDrawn = true;
+        }
+
+        function endDraw() {
+            isDrawingMask = false;
+        }
+
+        maskCanvas.addEventListener("mousedown", startDraw);
+        maskCanvas.addEventListener("mousemove", drawStroke);
+        window.addEventListener("mouseup", endDraw);
+        maskCanvas.addEventListener("touchstart", startDraw, { passive: false });
+        maskCanvas.addEventListener("touchmove", drawStroke, { passive: false });
+        window.addEventListener("touchend", endDraw);
+
+        document.getElementById("clear-mask-btn").addEventListener("click", () => {
+            maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+            hasMaskDrawn = false;
+        });
+
+        document.getElementById("run-remove-btn").addEventListener("click", async () => {
+            if (!removeFileInput.files.length) return showAppAlert("Lütfen önce bir fotoğraf seç.", true);
+            if (!hasMaskDrawn) return showAppAlert("Silmek istediğin nesnenin üzerini fırçayla boyamalısın.", true);
+
+            const exportCanvas = document.createElement("canvas");
+            exportCanvas.width = maskCanvas.width;
+            exportCanvas.height = maskCanvas.height;
+            const exCtx = exportCanvas.getContext("2d");
+            exCtx.fillStyle = "#000000";
+            exCtx.fillRect(0, 0, exportCanvas.width, exportCanvas.height);
+
+            const drawnData = maskCtx.getImageData(0, 0, maskCanvas.width, maskCanvas.height);
+            const outData = exCtx.getImageData(0, 0, exportCanvas.width, exportCanvas.height);
+            for (let i = 0; i < drawnData.data.length; i += 4) {
+                if (drawnData.data[i + 3] > 10) {
+                    outData.data[i] = 255;
+                    outData.data[i + 1] = 255;
+                    outData.data[i + 2] = 255;
+                    outData.data[i + 3] = 255;
+                }
+            }
+            exCtx.putImageData(outData, 0, 0);
+
+            const maskBlob = await new Promise(resolve => exportCanvas.toBlob(resolve, "image/png"));
+            const formData = new FormData();
+            formData.append("file", removeFileInput.files[0]);
+            formData.append("mask", maskBlob, "mask.png");
+            formData.append("mode", document.getElementById("remove-mode").value);
+            if (currentUser && currentUser.id) formData.append("user_id", currentUser.id);
+
+            const out = document.getElementById("remove-output");
+            out.innerHTML = "<p>Nesne siliniyor ve arka plan tamamlanıyor...</p>";
+
+            try {
+                const { ok, data } = await safeFetchJson("/api/remove-object", { method: "POST", body: formData });
+                if (!ok) {
+                    out.innerHTML = "<p style='color:#be185d;'>" + (data.detail || "Nesne silinemedi.") + "</p>";
+                    return;
+                }
+                out.innerHTML = `
+                    ${data.strategy ? `<div style="text-align:center;"><span class="strategy-pill">${data.strategy}</span></div>` : ""}
+                    <div class="compare-grid">
+                        <div class="compare-box">
+                            <strong>Orijinal Hali</strong>
+                            <img src="${data.before_preview}" alt="Orijinal">
+                        </div>
+                        <div class="compare-box">
+                            <strong>Nesne Silinmiş Hali</strong>
+                            <img src="${data.after_preview}" alt="Temizlenmiş">
+                            <a href="${data.after_preview}" download="temiz_${data.filename}" class="btn btn-mint" style="text-decoration: none; margin-top: 6px;">İndir</a>
+                        </div>
+                    </div>
+                `;
+            } catch (err) {
+                out.innerHTML = "<p style='color:#be185d;'>Hata: " + err.message + "</p>";
+            }
+        });
+
+        document.getElementById("run-testblur-btn").addEventListener("click", async () => {
+            const fileInput = document.getElementById("testblur-file");
+            const kernel = document.getElementById("testblur-kernel").value;
+            if (!fileInput.files.length) return showAppAlert("Lütfen bir fotoğraf seç.", true);
+
+            const formData = new FormData();
+            formData.append("file", fileInput.files[0]);
+            formData.append("kernel_size", kernel);
+
+            const out = document.getElementById("testblur-output");
+            out.innerHTML = "<p>Bulanıklaştırılıyor...</p>";
+
+            try {
+                const { ok, data } = await safeFetchJson("/api/test-blur", { method: "POST", body: formData });
+                if (!ok) {
+                    out.innerHTML = "<p style='color:#be185d;'>" + (data.detail || "Hata oluştu.") + "</p>";
+                    return;
+                }
+                out.innerHTML = `
+                    <div class="compare-grid">
+                        <div class="compare-box">
+                            <strong>Orijinal (Skor: ${data.before_score})</strong>
+                            <img src="${data.before_preview}" alt="Orijinal">
+                        </div>
+                        <div class="compare-box">
+                            <strong>Bulanıklaştırılmış (Skor: ${data.after_score})</strong>
+                            <img src="${data.after_preview}" alt="Bulanık">
+                            <a href="${data.after_preview}" download="${data.filename}" class="btn btn-secondary" style="text-decoration: none; margin-top: 6px;">Test Görselini İndir</a>
+                        </div>
+                    </div>
+                `;
+            } catch (err) {
+                out.innerHTML = "<p style='color:#be185d;'>Hata: " + err.message + "</p>";
+            }
+        });
+
+        document.getElementById("run-ai-btn").addEventListener("click", async () => {
+            const fileInput = document.getElementById("ai-file");
+            if (!fileInput.files.length) return showAppAlert("Lütfen bir fotoğraf seç.", true);
+
+            const formData = new FormData();
+            formData.append("file", fileInput.files[0]);
+
+            const out = document.getElementById("ai-output");
+            out.innerHTML = "<p>Gemini AI fotoğrafı inceliyor...</p>";
+
+            try {
+                const { ok, data } = await safeFetchJson("/api/ai-diagnose", { method: "POST", body: formData });
+                if (!ok) {
+                    out.innerHTML = "<p style='color: #be185d;'>" + (data.detail || "Teşhis yapılamadı.") + "</p>";
+                    return;
+                }
+                out.innerHTML = `<div class="diagnosis-box">${data.diagnosis}</div>`;
+            } catch (err) {
+                out.innerHTML = "<p style='color: #be185d;'>Hata: " + err.message + "</p>";
+            }
+        });
+
+        async function loadHistory() {
+            if (!currentUser || !currentUser.id) return;
+            const out = document.getElementById("history-output");
+            try {
+                const { ok, data } = await safeFetchJson(`/api/history/${currentUser.id}`);
+                if (!ok) {
+                    out.innerHTML = "<p style='color: #be185d;'>Geçmiş yüklenemedi.</p>";
+                    return;
+                }
+                const list = data.history || [];
+                if (!list.length) {
+                    out.innerHTML = "<p style='color: #6b7280; margin-top: 10px;'>Henüz kaydedilmiş bir analiz geçmişin yok.</p>";
+                    return;
+                }
+                out.innerHTML = `
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Dosya Adı</th>
+                                <th>Netlik Skoru</th>
+                                <th>Durum</th>
+                                <th>Tarih</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${list.map(h => `
+                                <tr>
+                                    <td>${h.filename || "-"}</td>
+                                    <td>${h.blur_score ?? "-"}</td>
+                                    <td>${h.status || "-"}</td>
+                                    <td>${formatDateSafe(h.created_at)}</td>
+                                </tr>
+                            `).join("")}
+                        </tbody>
+                    </table>
+                `;
+            } catch (err) {
+                out.innerHTML = "<p style='color: #6b7280;'>Geçmiş şu an görüntülenemiyor.</p>";
+            }
+        }
+        document.getElementById("refresh-history-btn").addEventListener("click", loadHistory);
+
+        async function loadAdminUsers() {
+            if (!currentUser || !currentUser.is_founder) return;
+            const out = document.getElementById("admin-users-output");
+            try {
+                const { ok, data } = await safeFetchJson(`/api/admin/users?requester=${encodeURIComponent(currentUser.username)}`);
+                if (!ok) {
+                    out.innerHTML = "<p style='color: #be185d;'>" + (data.detail || "Liste alınamadı.") + "</p>";
+                    return;
+                }
+                const users = data.users || [];
+                out.innerHTML = `
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Kullanıcı Adı</th>
+                                <th>E-posta</th>
+                                <th>Yetki</th>
+                                <th>Kayıt Tarihi</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${users.map(u => `
+                                <tr>
+                                    <td>${u.id}</td>
+                                    <td><strong>${u.username}</strong></td>
+                                    <td>${u.email || "-"}</td>
+                                    <td>${u.is_founder ? "Kurucu" : "Üye"}</td>
+                                    <td>${formatDateSafe(u.created_at)}</td>
+                                </tr>
+                            `).join("")}
+                        </tbody>
+                    </table>
+                `;
+            } catch (err) {
+                out.innerHTML = "<p style='color: #be185d;'>Kullanıcı listesi yüklenemedi.</p>";
+            }
+        }
+        document.getElementById("refresh-admin-btn").addEventListener("click", loadAdminUsers);
+    </script>
+</body>
+</html>
