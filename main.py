@@ -34,6 +34,12 @@ except Exception:
     TF_AVAILABLE = False
 
 try:
+    from nafnet_restorer import NAFNetDeblurrer
+    NAFNET_AVAILABLE = True
+except Exception:
+    NAFNET_AVAILABLE = False
+
+try:
     from simple_lama_inpainting import SimpleLama
     LAMA_AVAILABLE = True
 except Exception:
@@ -54,7 +60,7 @@ SENDER_APP_PASSWORD = os.getenv("PIXERA_EMAIL_PASSWORD", os.getenv("LUMINA_EMAIL
 # --- SUNUCU RAM VE YÜKLEME LİMİTLERİ ---
 MAX_BATCH_FILES = 20
 MAX_FILE_BYTES = 15 * 1024 * 1024
-MAX_IMAGE_DIM = 2048  # Detay kaybını önlemek için yüksek tutuldu
+MAX_IMAGE_DIM = 1800
 
 
 def send_reset_email(to_email: str, username: str, code: str) -> bool:
@@ -116,6 +122,17 @@ if TF_AVAILABLE and CNN_MODEL_PATH.exists():
         cnn_model = tf.keras.models.load_model(str(CNN_MODEL_PATH))
     except Exception:
         cnn_model = None
+
+nafnet_model = None
+if NAFNET_AVAILABLE:
+    try:
+        candidate = NAFNetDeblurrer()
+        if getattr(candidate, "session", None) is not None or getattr(candidate, "model", None) is not None:
+            nafnet_model = candidate
+            print("[Pixera] NAFNet ONNX AI motoru aktif.")
+    except Exception as e:
+        print(f"[Pixera] NAFNet yükleme hatası: {e}")
+        nafnet_model = None
 
 fsrcnn_model = None
 FSRCNN_PATH = MODELS_DIR / "FSRCNN_x2.pb"
@@ -194,7 +211,7 @@ def decode_mask_from_bytes(mask_bytes: bytes, target_w: int, target_h: int) -> n
     return binary_mask
 
 
-def encode_image_to_base64(img: np.ndarray, quality: int = 96) -> str:
+def encode_image_to_base64(img: np.ndarray, quality: int = 95) -> str:
     success, buffer = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     if not success:
         raise ValueError("Görüntü JPEG formatına kodlanamadı.")
@@ -235,11 +252,32 @@ def predict_cnn_blur(img: np.ndarray) -> Optional[dict]:
         return None
 
 
+def preserve_natural_tone(original: np.ndarray, processed: np.ndarray) -> np.ndarray:
+    """Bölgesel ve genel parlaklığı orijinal görüntüye kilitleyerek kararmayı önler."""
+    orig_lab = cv2.cvtColor(original, cv2.COLOR_BGR2LAB).astype(np.float32)
+    proc_lab = cv2.cvtColor(processed, cv2.COLOR_BGR2LAB).astype(np.float32)
+
+    orig_l = orig_lab[:, :, 0]
+    proc_l = proc_lab[:, :, 0]
+
+    orig_local = cv2.GaussianBlur(orig_l, (0, 0), sigmaX=16.0)
+    proc_local = cv2.GaussianBlur(proc_l, (0, 0), sigmaX=16.0)
+    local_diff = orig_local - proc_local
+
+    proc_l = np.clip(proc_l + local_diff, 0.0, 255.0)
+
+    orig_mean = float(np.mean(orig_l))
+    proc_mean = float(np.mean(proc_l))
+    if proc_mean > 1.0:
+        proc_l = np.clip(proc_l + (orig_mean - proc_mean), 0.0, 255.0)
+
+    proc_lab[:, :, 0] = proc_l
+    proc_lab[:, :, 1] = orig_lab[:, :, 1] * 0.80 + proc_lab[:, :, 1] * 0.20
+    proc_lab[:, :, 2] = orig_lab[:, :, 2] * 0.80 + proc_lab[:, :, 2] * 0.20
+    return cv2.cvtColor(proc_lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
+
+
 def classic_deconv_l(l_float: np.ndarray, ksize: int, sigma: float, iters: int) -> np.ndarray:
-    """
-    Yerel sürümdeki klasik Richardson-Lucy odak geri kazanım çekirdeği.
-    Görüntüyü küçültmeden doğrudan piksel düzeyinde odak çizgilerini toplar.
-    """
     k1d = cv2.getGaussianKernel(ksize, sigma)
     psf = k1d @ k1d.T
     psf /= psf.sum()
@@ -257,8 +295,8 @@ def classic_deconv_l(l_float: np.ndarray, ksize: int, sigma: float, iters: int) 
 
 def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: int = 3) -> tuple[np.ndarray, str]:
     """
-    Bilgisayarındaki ilk sürümün doğal parlaklık korumalı, doğrudan kenar toplayan
-    netleştirme motoru (görüntüyü asla küçültmez veya karartmaz).
+    NAFNet ONNX AI yüklüyse doğrudan yapay zeka restorasyonu uygular,
+    değilse veya ters evrişim seçildiyse parlaklık korumalı klasik optik motoru çalıştırır.
     """
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     before_score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
@@ -266,14 +304,34 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
     blur_pct = int(round(blur_ratio * 100))
 
     dose = max(1, min(user_strength, 5))
-    # Güç ayarı: 1 -> hafif, 3 -> dengeli net, 5 -> maksimum keskinlik
-    strength_mult = 0.75 + (dose - 1) * 0.25
+    passes = 2 if dose >= 4 else 1
 
+    # 1. NAFNet ONNX AI aktifse öncelikli kullan
+    if nafnet_model is not None and mode in ("auto", "nafnet"):
+        try:
+            ai_out = nafnet_model.deblur(img, passes=passes)
+            # NAFNet çıktısına kullanıcı gücüne göre ince mikro-keskinlik takviyesi
+            if dose >= 3:
+                lab = cv2.cvtColor(ai_out, cv2.COLOR_BGR2LAB)
+                l_ch, a_ch, b_ch = cv2.split(lab)
+                l_f = l_ch.astype(np.float32)
+                detail = (l_f - cv2.GaussianBlur(l_f, (0, 0), 1.0)) * (0.35 + 0.15 * (dose - 3))
+                detail = np.where(detail < 0, detail * 0.6, detail)
+                l_ch = np.clip(l_f + detail, 0, 255).astype(np.uint8)
+                ai_out = cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
+
+            ai_out = preserve_natural_tone(img, ai_out)
+            gc.collect()
+            return ai_out, f"NAFNet AI Deblur (ONNX) • Bulanıklık: %{blur_pct} • Geçiş: {passes}x"
+        except Exception as e:
+            print(f"[Pixera] NAFNet çalışma hatası, klasik motora geçiliyor: {e}")
+
+    # 2. Klasik Optik + Ters Evrişim Yedek Motoru
+    strength_mult = 0.75 + (dose - 1) * 0.25
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     l_ch, a_ch, b_ch = cv2.split(lab)
     l_orig = l_ch.astype(np.float32)
 
-    # 1. Aşama: Odak kaybı varsa doğrudan L kanalında ters evrişim (bulanıklığı geriye sarar)
     if blur_ratio >= 0.25 or mode == "deconv":
         if blur_ratio >= 0.75:
             ksize, sigma, iters = 11, 1.8, 12
@@ -288,42 +346,23 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
     else:
         l_work = l_orig.copy()
 
-    # 2. Aşama: İnce ve orta ölçekli Unsharp Mask (göz, saç, kirpik ve yazı detaylarını çıkarır)
     g_fine = cv2.GaussianBlur(l_work, (0, 0), sigmaX=1.0)
     g_mid = cv2.GaussianBlur(l_work, (0, 0), sigmaX=2.4)
 
     detail_fine = (l_work - g_fine) * (0.95 * strength_mult)
     detail_mid = (l_work - g_mid) * (0.45 * strength_mult)
 
-    # Kararma yapmaması için koyu kenar taşmalarını yumuşat
     combined_detail = detail_fine + detail_mid
     combined_detail = np.where(combined_detail < 0, combined_detail * 0.60, combined_detail)
 
-    l_sharp = l_work + combined_detail
-
-    # 3. Aşama: Genel parlaklık ortalamasını orijinalle eşitle (kararmayı %100 engeller)
-    mean_diff = float(np.mean(l_orig) - np.mean(l_sharp))
-    l_sharp = np.clip(l_sharp + mean_diff, 0, 255).astype(np.uint8)
-
+    l_sharp = np.clip(l_work + combined_detail, 0, 255).astype(np.uint8)
     restored = cv2.cvtColor(cv2.merge([l_sharp, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
-
-    # FSRCNN yüklüyse ekstra doku netliği ekle
-    if fsrcnn_model is not None and max(img.shape[:2]) <= 1200:
-        try:
-            up = fsrcnn_model.upsample(restored)
-            down = cv2.resize(up, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_AREA)
-            restored = cv2.addWeighted(down, 0.35, restored, 0.65, 0)
-        except Exception:
-            pass
+    restored = preserve_natural_tone(img, restored)
 
     return restored, f"Klasik Optik + Ters Evrişim • Bulanıklık: %{blur_pct} • Güç: {dose}/5"
 
 
 def seamless_clone_or_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """
-    Nesne silmede leke bırakmamak için çevredeki temiz dokuyu kopyalayıp
-    Poisson Seamless Cloning ve çok yönlü doku tamamlama ile birleştirir.
-    """
     h, w = img.shape[:2]
     ys, xs = np.where(mask > 0)
     if len(xs) == 0:
@@ -334,13 +373,12 @@ def seamless_clone_or_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
     box_h = max(y2 - y1 + 1, 1)
     box_w = max(x2 - x1 + 1, 1)
 
-    # Komşu temiz dokudan yama bul (sağ, sol, üst veya alt)
     patch = None
     candidates = [
-        (y1, y2 + 1, x2 + 6, x2 + 6 + box_w),          # sağ taraf
-        (y1, y2 + 1, x1 - 6 - box_w, x1 - 6),          # sol taraf
-        (y1 - 6 - box_h, y1 - 6, x1, x2 + 1),          # üst taraf
-        (y2 + 6, y2 + 6 + box_h, x1, x2 + 1),          # alt taraf
+        (y1, y2 + 1, x2 + 6, x2 + 6 + box_w),
+        (y1, y2 + 1, x1 - 6 - box_w, x1 - 6),
+        (y1 - 6 - box_h, y1 - 6, x1, x2 + 1),
+        (y2 + 6, y2 + 6 + box_h, x1, x2 + 1),
     ]
     for cy1, cy2, cx1, cx2 in candidates:
         if cy1 >= 0 and cy2 <= h and cx1 >= 0 and cx2 <= w:
@@ -348,18 +386,15 @@ def seamless_clone_or_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
                 patch = img[cy1:cy2, cx1:cx2].copy()
                 break
 
-    # Temel doldurma (NS + Telea hibrit)
     ns = cv2.inpaint(img, mask, inpaintRadius=6, flags=cv2.INPAINT_NS)
     telea = cv2.inpaint(img, mask, inpaintRadius=6, flags=cv2.INPAINT_TELEA)
     base_res = cv2.addWeighted(ns, 0.55, telea, 0.45, 0)
 
     if patch is not None and patch.shape[:2] == (box_h, box_w):
         try:
-            # Temiz yamayı maske alanına yerleştirip doğal doku transferi yap
             canvas = base_res.copy()
             sub_mask = mask[y1:y2 + 1, x1:x2 + 1] > 0
             roi = canvas[y1:y2 + 1, x1:x2 + 1]
-            # Yamanın rengini çevre ortalamasına uyarla
             patch_f = patch.astype(np.float32)
             roi_f = roi.astype(np.float32)
             for c in range(3):
@@ -372,7 +407,6 @@ def seamless_clone_or_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
         except Exception:
             pass
 
-    # Yumuşak geçişle ana görüntüye kaynaştır
     soft_alpha = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (9, 9), 2.5)[:, :, None]
     out = img.astype(np.float32) * (1.0 - soft_alpha) + base_res.astype(np.float32) * soft_alpha
     return np.clip(out, 0, 255).astype(np.uint8)
