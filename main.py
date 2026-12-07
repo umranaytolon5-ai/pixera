@@ -34,12 +34,6 @@ except Exception:
     TF_AVAILABLE = False
 
 try:
-    from nafnet_restorer import NAFNetDeblurrer
-    NAFNET_AVAILABLE = True
-except Exception:
-    NAFNET_AVAILABLE = False
-
-try:
     from simple_lama_inpainting import SimpleLama
     LAMA_AVAILABLE = True
 except Exception:
@@ -126,13 +120,8 @@ if TF_AVAILABLE and CNN_MODEL_PATH.exists():
     except Exception as e:
         print(f"[Pixera] CNN yükleme hatası: {e}")
 
+# Görüntüyü bulanıklaştırdığı için NAFNet devre dışı bırakıldı
 nafnet_model = None
-if NAFNET_AVAILABLE:
-    try:
-        nafnet_model = NAFNetDeblurrer()
-        print("[Pixera] NAFNet AI Deblur motoru aktif.")
-    except Exception as e:
-        print(f"[Pixera] NAFNet yükleme hatası: {e}")
 
 fsrcnn_model = None
 FSRCNN_PATH = MODELS_DIR / "FSRCNN_x2.pb"
@@ -325,7 +314,6 @@ def preserve_natural_tone(original: np.ndarray, processed: np.ndarray) -> np.nda
     orig_l = orig_lab[:, :, 0]
     proc_l = proc_lab[:, :, 0]
 
-    # 1. Lokal (bölgesel) parlaklık haritasını eşitle: gölgelerin kararmasını engeller
     orig_local = cv2.GaussianBlur(orig_l, (0, 0), sigmaX=18.0)
     proc_local = cv2.GaussianBlur(proc_l, (0, 0), sigmaX=18.0)
     local_diff = orig_local - proc_local
@@ -333,7 +321,6 @@ def preserve_natural_tone(original: np.ndarray, processed: np.ndarray) -> np.nda
     correction = np.where(local_diff > 0, local_diff * 0.95, local_diff * 0.65)
     proc_l = np.clip(proc_l + correction, 0.0, 255.0)
 
-    # 2. Genel parlaklık ortalamasını orijinalle birebir hizala
     orig_mean = float(np.mean(orig_l))
     proc_mean = float(np.mean(proc_l))
     if proc_mean > 1.0:
@@ -369,21 +356,6 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
 
     dose = max(1, min(user_strength, 5))
     dose_factor = 0.85 + (dose - 1) * 0.18
-
-    # NAFNet çıktısı girişten daha düşük kenar kontrastına sahipse (bulanıklaştırdıysa) yoksay
-    if mode == "nafnet" and nafnet_model is not None:
-        try:
-            restored = nafnet_model.deblur(working_img)
-            orig_edges = float(np.mean(np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 1))))
-            rest_gray = cv2.cvtColor(restored, cv2.COLOR_BGR2GRAY)
-            rest_edges = float(np.mean(np.abs(cv2.Sobel(rest_gray, cv2.CV_32F, 1, 1))))
-            if rest_edges >= orig_edges * 0.95:
-                working_img = preserve_natural_tone(working_img, restored)
-                actions.append("NAFNet AI Deblur uygulandı")
-            else:
-                actions.append("NAFNet yedek atlandı → Optik Netleştirme")
-        except Exception:
-            actions.append("Optik Netleştirme uygulandı")
 
     lab = cv2.cvtColor(working_img, cv2.COLOR_BGR2LAB)
     l_channel, a_channel, b_channel = cv2.split(lab)
