@@ -240,10 +240,6 @@ def predict_cnn_blur(img: np.ndarray) -> Optional[dict]:
 
 
 def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: int = 3) -> tuple[np.ndarray, str]:
-    """
-    Yerel sürümdeki sade, doğal ışık/renk korumalı FSRCNN + Unsharp Mask motoru.
-    Fotoğrafı asla karartmaz, rengini bozmaz ve keskinlik skorunu her zaman artırır.
-    """
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     before_score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
     blur_ratio = float(np.clip(1.0 - (before_score / 180.0), 0.0, 1.0))
@@ -253,7 +249,6 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
     work = img.copy()
     used_fsrcnn = False
 
-    # FSRCNN süper çözünürlük modeli mevcutsa kenar dokusunu güçlendir
     if fsrcnn_model is not None and max(work.shape[:2]) <= 1200:
         try:
             upscaled = fsrcnn_model.upsample(work)
@@ -262,9 +257,8 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
         except Exception:
             work = img.copy()
 
-    # Güç seviyesine göre doğal çok ölçekli Unsharp Mask (BGR doğrudan, sıfır renk kayması)
-    amount_fine = 0.65 + (dose - 1) * 0.35   # Güç 1->0.65, Güç 3->1.35, Güç 5->2.05
-    amount_mid = 0.25 + (dose - 1) * 0.15    # Güç 1->0.25, Güç 3->0.55, Güç 5->0.85
+    amount_fine = 0.65 + (dose - 1) * 0.35
+    amount_mid = 0.25 + (dose - 1) * 0.15
 
     blur_fine = cv2.GaussianBlur(work, (0, 0), sigmaX=1.0)
     blur_mid = cv2.GaussianBlur(work, (0, 0), sigmaX=2.2)
@@ -276,52 +270,71 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
     return restored, f"{strategy_name} • Bulanıklık: %{blur_pct} • Güç: {dose}/5"
 
 
-def seamless_clone_or_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
+def progressive_inpaint_and_blend(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """
+    Çok ölçekli piramit onarımı + komşu doku greni eşleştirme + Poisson kenar kaynaştırma.
+    Geniş alanlarda bile çamurlaşma ve dikdörtgen iz bırakmadan arka planı örer.
+    """
     h, w = img.shape[:2]
     ys, xs = np.where(mask > 0)
     if len(xs) == 0:
         return img.copy()
 
+    # 1. Çok Ölçekli Piramit Onarımı (Kaba yapıdan ince detaya kademeli doldurma)
+    scales = [0.25, 0.5, 1.0]
+    current_img = img.copy()
+
+    for sc in scales:
+        if sc < 1.0:
+            sh, sw = max(16, int(h * sc)), max(16, int(w * sc))
+            s_img = cv2.resize(current_img, (sw, sh), interpolation=cv2.INTER_AREA)
+            s_mask = cv2.resize(mask, (sw, sh), interpolation=cv2.INTER_NEAREST)
+            _, s_mask = cv2.threshold(s_mask, 10, 255, cv2.THRESH_BINARY)
+
+            ns = cv2.inpaint(s_img, s_mask, inpaintRadius=5, flags=cv2.INPAINT_NS)
+            telea = cv2.inpaint(s_img, s_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
+            s_filled = cv2.addWeighted(ns, 0.5, telea, 0.5, 0)
+
+            up_filled = cv2.resize(s_filled, (w, h), interpolation=cv2.INTER_CUBIC)
+            alpha_sc = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (11, 11), 3.0)[:, :, None]
+            current_img = np.clip(
+                current_img.astype(np.float32) * (1.0 - alpha_sc) + up_filled.astype(np.float32) * alpha_sc,
+                0, 255
+            ).astype(np.uint8)
+        else:
+            # Tam çözünürlükte çift geçişli kenar yönlü tamamlama
+            ns = cv2.inpaint(current_img, mask, inpaintRadius=4, flags=cv2.INPAINT_NS)
+            telea = cv2.inpaint(current_img, mask, inpaintRadius=4, flags=cv2.INPAINT_TELEA)
+            base_res = cv2.addWeighted(ns, 0.55, telea, 0.45, 0)
+
+    # 2. Çevre Dokusundan Doğal Gren (Noise/Texture) Sentezi (Plastik görünümü yok eder)
+    ring_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+    ring_mask = cv2.subtract(cv2.dilate(mask, ring_kernel, iterations=1), mask)
+    if np.count_nonzero(ring_mask) > 30:
+        blurred_orig = cv2.GaussianBlur(img.astype(np.float32), (5, 5), 1.2)
+        high_freq = img.astype(np.float32) - blurred_orig
+        ring_pixels = high_freq[ring_mask > 0]
+        noise_std = np.clip(np.std(ring_pixels, axis=0), 1.0, 9.0)
+
+        rng = np.random.default_rng(42)
+        synth_grain = rng.normal(0.0, noise_std, size=(h, w, 3)).astype(np.float32)
+        synth_grain = cv2.GaussianBlur(synth_grain, (3, 3), 0.6)
+        base_res = np.clip(base_res.astype(np.float32) + synth_grain, 0, 255).astype(np.uint8)
+
+    # 3. Seamless Poisson Blending ile Işık ve Renk Geçişini Kilitle
     y1, y2 = int(ys.min()), int(ys.max())
     x1, x2 = int(xs.min()), int(xs.max())
-    box_h = max(y2 - y1 + 1, 1)
-    box_w = max(x2 - x1 + 1, 1)
+    center = ((x1 + x2) // 2, (y1 + y2) // 2)
+    try:
+        # Sınıra çok yakın değilse Poisson kaynak kullan
+        if x1 > 4 and y1 > 4 and x2 < w - 5 and y2 < h - 5:
+            poisson_out = cv2.seamlessClone(base_res, img, mask, center, cv2.NORMAL_CLONE)
+            base_res = cv2.addWeighted(poisson_out, 0.65, base_res, 0.35, 0)
+    except Exception:
+        pass
 
-    patch = None
-    candidates = [
-        (y1, y2 + 1, x2 + 6, x2 + 6 + box_w),
-        (y1, y2 + 1, x1 - 6 - box_w, x1 - 6),
-        (y1 - 6 - box_h, y1 - 6, x1, x2 + 1),
-        (y2 + 6, y2 + 6 + box_h, x1, x2 + 1),
-    ]
-    for cy1, cy2, cx1, cx2 in candidates:
-        if cy1 >= 0 and cy2 <= h and cx1 >= 0 and cx2 <= w:
-            if np.count_nonzero(mask[cy1:cy2, cx1:cx2]) == 0:
-                patch = img[cy1:cy2, cx1:cx2].copy()
-                break
-
-    ns = cv2.inpaint(img, mask, inpaintRadius=6, flags=cv2.INPAINT_NS)
-    telea = cv2.inpaint(img, mask, inpaintRadius=6, flags=cv2.INPAINT_TELEA)
-    base_res = cv2.addWeighted(ns, 0.55, telea, 0.45, 0)
-
-    if patch is not None and patch.shape[:2] == (box_h, box_w):
-        try:
-            canvas = base_res.copy()
-            sub_mask = mask[y1:y2 + 1, x1:x2 + 1] > 0
-            roi = canvas[y1:y2 + 1, x1:x2 + 1]
-            patch_f = patch.astype(np.float32)
-            roi_f = roi.astype(np.float32)
-            for c in range(3):
-                p_mean = float(np.mean(patch_f[:, :, c]))
-                r_mean = float(np.mean(roi_f[:, :, c]))
-                patch_f[:, :, c] = np.clip(patch_f[:, :, c] + (r_mean - p_mean), 0, 255)
-            roi[sub_mask] = (patch_f[sub_mask] * 0.70 + roi_f[sub_mask] * 0.30).astype(np.uint8)
-            canvas[y1:y2 + 1, x1:x2 + 1] = roi
-            base_res = canvas
-        except Exception:
-            pass
-
-    soft_alpha = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (9, 9), 2.5)[:, :, None]
+    # 4. Yumuşak Alfa Geçişi
+    soft_alpha = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (9, 9), 2.2)[:, :, None]
     out = img.astype(np.float32) * (1.0 - soft_alpha) + base_res.astype(np.float32) * soft_alpha
     return np.clip(out, 0, 255).astype(np.uint8)
 
@@ -334,11 +347,12 @@ def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "a
     if np.count_nonzero(binary_mask) == 0:
         return img.copy(), "Maske alanı seçilmedi"
 
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
-    dilated_mask = cv2.dilate(binary_mask, kernel, iterations=2)
+    # Fırça kenarındaki gölgeleri yakalamak için dengeli genişletme
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    dilated_mask = cv2.dilate(binary_mask, kernel, iterations=1)
 
     ys, xs = np.where(dilated_mask > 0)
-    edge_margin = 25
+    edge_margin = 14
     if xs.min() <= edge_margin:
         dilated_mask[ys.min():ys.max() + 1, 0:xs.min() + 1] = 255
     if xs.max() >= w - 1 - edge_margin:
@@ -366,8 +380,8 @@ def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "a
         except Exception:
             pass
 
-    cleaned = seamless_clone_or_inpaint(img, dilated_mask)
-    return cleaned, f"Alan: %{area_pct} → Komşu Doku & Kusursuz Tamamlama"
+    cleaned = progressive_inpaint_and_blend(img, dilated_mask)
+    return cleaned, f"Alan: %{area_pct} → Piramit Doku & Kusursuz Tamamlama"
 
 
 def save_history_record(
