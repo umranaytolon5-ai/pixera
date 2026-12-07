@@ -132,12 +132,15 @@ if FSRCNN_PATH.exists() and hasattr(cv2, "dnn_superres"):
         fsrcnn_model = None
 
 lama_model = None
+lama_status_msg = "lama_restorer bulunamadı"
 if LAMA_ONNX_AVAILABLE:
     try:
         candidate_lama = LamaInpainterONNX()
+        lama_status_msg = candidate_lama.status_reason
         if candidate_lama.session is not None:
             lama_model = candidate_lama
-    except Exception:
+    except Exception as e:
+        lama_status_msg = f"Hata: {str(e)[:35]}"
         lama_model = None
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
@@ -289,7 +292,6 @@ def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "a
     if np.count_nonzero(binary_mask) == 0:
         return img.copy(), "Maske alanı seçilmedi"
 
-    # Kıyafet/nesne kenarındaki gölgeyi yakalamak için kontrollü 5px genişletme
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
     dilated_mask = cv2.dilate(binary_mask, kernel, iterations=1)
 
@@ -305,7 +307,7 @@ def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "a
             print(f"[Pixera] LaMa çalışma hatası: {e}")
 
     cleaned = fallback_inpaint(img, dilated_mask)
-    return cleaned, f"Alan: %{area_pct} → OpenCV Kenar Tamamlama"
+    return cleaned, f"Alan: %{area_pct} → OpenCV ({lama_status_msg})"
 
 
 def save_history_record(
