@@ -34,12 +34,6 @@ except Exception:
     TF_AVAILABLE = False
 
 try:
-    from nafnet_restorer import NAFNetDeblurrer
-    NAFNET_AVAILABLE = True
-except Exception:
-    NAFNET_AVAILABLE = False
-
-try:
     from simple_lama_inpainting import SimpleLama
     LAMA_AVAILABLE = True
 except Exception:
@@ -117,22 +111,13 @@ async def global_exception_handler(request: Request, exc: Exception):
 # --- AI MODELLERİ ---
 cnn_model = None
 CNN_MODEL_PATH = MODELS_DIR / "blur_classifier.keras"
+if not CNN_MODEL_PATH.exists():
+    CNN_MODEL_PATH = BASE_DIR / "blur_classifier.keras"
 if TF_AVAILABLE and CNN_MODEL_PATH.exists():
     try:
         cnn_model = tf.keras.models.load_model(str(CNN_MODEL_PATH))
     except Exception:
         cnn_model = None
-
-nafnet_model = None
-if NAFNET_AVAILABLE:
-    try:
-        candidate = NAFNetDeblurrer()
-        if getattr(candidate, "session", None) is not None or getattr(candidate, "model", None) is not None:
-            nafnet_model = candidate
-            print("[Pixera] NAFNet ONNX AI motoru aktif.")
-    except Exception as e:
-        print(f"[Pixera] NAFNet yükleme hatası: {e}")
-        nafnet_model = None
 
 fsrcnn_model = None
 FSRCNN_PATH = MODELS_DIR / "FSRCNN_x2.pb"
@@ -254,22 +239,10 @@ def predict_cnn_blur(img: np.ndarray) -> Optional[dict]:
         return None
 
 
-def match_global_brightness(orig_bgr: np.ndarray, sharp_bgr: np.ndarray) -> np.ndarray:
-    """Sadece genel parlaklık ortalamasını korur; pikselleri asla bulanıklaştırmaz."""
-    orig_lab = cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2LAB)
-    sharp_lab = cv2.cvtColor(sharp_bgr, cv2.COLOR_BGR2LAB)
-    l_orig, _, _ = cv2.split(orig_lab)
-    l_sharp, a_s, b_s = cv2.split(sharp_lab)
-
-    diff = float(np.mean(l_orig)) - float(np.mean(l_sharp))
-    l_fixed = np.clip(l_sharp.astype(np.float32) + diff, 0, 255).astype(np.uint8)
-    return cv2.cvtColor(cv2.merge([l_fixed, a_s, b_s]), cv2.COLOR_LAB2BGR)
-
-
 def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: int = 3) -> tuple[np.ndarray, str]:
     """
-    NAFNet ONNX AI yüklüyse yapay zeka restorasyonu uygular.
-    Değilse veya FSRCNN yüklüyse yerel sürümdeki yüksek keskinlik motorunu çalıştırır.
+    Yerel sürümdeki sade, doğal ışık/renk korumalı FSRCNN + Unsharp Mask motoru.
+    Fotoğrafı asla karartmaz, rengini bozmaz ve keskinlik skorunu her zaman artırır.
     """
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     before_score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
@@ -277,55 +250,30 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
     blur_pct = int(round(blur_ratio * 100))
 
     dose = max(1, min(user_strength, 5))
-    passes = 2 if dose >= 4 else 1
-
-    # 1. NAFNet ONNX AI aktifse öncelikli kullan
-    if nafnet_model is not None and mode in ("auto", "nafnet"):
-        try:
-            ai_out = nafnet_model.deblur(img, passes=passes)
-            # İnce mikro keskinlik ekle
-            lab = cv2.cvtColor(ai_out, cv2.COLOR_BGR2LAB)
-            l_ch, a_ch, b_ch = cv2.split(lab)
-            l_f = l_ch.astype(np.float32)
-            blur_l = cv2.GaussianBlur(l_f, (0, 0), sigmaX=1.0)
-            l_sharp = np.clip(l_f + (l_f - blur_l) * (0.4 + 0.2 * dose), 0, 255).astype(np.uint8)
-            ai_out = cv2.cvtColor(cv2.merge([l_sharp, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
-            ai_out = match_global_brightness(img, ai_out)
-            gc.collect()
-            return ai_out, f"NAFNet AI Deblur (ONNX) • Bulanıklık: %{blur_pct} • Geçiş: {passes}x"
-        except Exception as e:
-            print(f"[Pixera] NAFNet çalışma hatası: {e}")
-
-    # 2. Doğrudan Yüksek Frekanslı Kenar + Doku Netleştirme (Bulanıklaştırma sıfır)
     work = img.copy()
-    if fsrcnn_model is not None and max(work.shape[:2]) <= 1100:
+    used_fsrcnn = False
+
+    # FSRCNN süper çözünürlük modeli mevcutsa kenar dokusunu güçlendir
+    if fsrcnn_model is not None and max(work.shape[:2]) <= 1200:
         try:
-            up = fsrcnn_model.upsample(work)
-            work = cv2.resize(up, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_AREA)
+            upscaled = fsrcnn_model.upsample(work)
+            work = cv2.resize(upscaled, (img.shape[1], img.shape[0]), interpolation=cv2.INTER_AREA)
+            used_fsrcnn = True
         except Exception:
-            pass
+            work = img.copy()
 
-    lab = cv2.cvtColor(work, cv2.COLOR_BGR2LAB)
-    l_ch, a_ch, b_ch = cv2.split(lab)
-    l_f = l_ch.astype(np.float32)
+    # Güç seviyesine göre doğal çok ölçekli Unsharp Mask (BGR doğrudan, sıfır renk kayması)
+    amount_fine = 0.65 + (dose - 1) * 0.35   # Güç 1->0.65, Güç 3->1.35, Güç 5->2.05
+    amount_mid = 0.25 + (dose - 1) * 0.15    # Güç 1->0.25, Güç 3->0.55, Güç 5->0.85
 
-    # İki katmanlı keskinlik çekirdeği
-    g_fine = cv2.GaussianBlur(l_f, (0, 0), sigmaX=1.0)
-    g_med = cv2.GaussianBlur(l_f, (0, 0), sigmaX=2.2)
+    blur_fine = cv2.GaussianBlur(work, (0, 0), sigmaX=1.0)
+    blur_mid = cv2.GaussianBlur(work, (0, 0), sigmaX=2.2)
 
-    amount_fine = 0.90 + (dose - 1) * 0.40   # Güç 5'te 2.50x ince kenar keskinliği
-    amount_med = 0.45 + (dose - 1) * 0.20    # Güç 5'te 1.25x orta kontrast
+    sharp1 = cv2.addWeighted(work, 1.0 + amount_fine, blur_fine, -amount_fine, 0)
+    restored = cv2.addWeighted(sharp1, 1.0 + amount_mid, blur_mid, -amount_mid, 0)
 
-    detail = (l_f - g_fine) * amount_fine + (l_f - g_med) * amount_med
-    # Sadece aşırı kararmayı yumuşat
-    detail = np.where(detail < 0, detail * 0.65, detail)
-
-    l_out = np.clip(l_f + detail, 0, 255).astype(np.uint8)
-    restored = cv2.cvtColor(cv2.merge([l_out, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
-    restored = match_global_brightness(img, restored)
-
-    label = "FSRCNN + Akıllı Keskinleştirme" if fsrcnn_model is not None else "Akıllı Kenar Netleştirme"
-    return restored, f"{label} • Bulanıklık: %{blur_pct} • Güç: {dose}/5"
+    strategy_name = "FSRCNN AI + Adaptif Netleştirme" if used_fsrcnn else "Adaptif Kenar Netleştirme"
+    return restored, f"{strategy_name} • Bulanıklık: %{blur_pct} • Güç: {dose}/5"
 
 
 def seamless_clone_or_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -456,7 +404,9 @@ def save_history_record(
 async def serve_index():
     index_path = STATIC_DIR / "index.html"
     if not index_path.exists():
-        return HTMLResponse("<h1>static/index.html bulunamadı!</h1>", status_code=404)
+        index_path = BASE_DIR / "index.html"
+    if not index_path.exists():
+        return HTMLResponse("<h1>index.html bulunamadı!</h1>", status_code=404)
     return HTMLResponse(
         content=index_path.read_text(encoding="utf-8"),
         headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
