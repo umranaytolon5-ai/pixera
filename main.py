@@ -34,10 +34,10 @@ except Exception:
     TF_AVAILABLE = False
 
 try:
-    from simple_lama_inpainting import SimpleLama
-    LAMA_AVAILABLE = True
+    from lama_restorer import LamaInpainterONNX
+    LAMA_ONNX_AVAILABLE = True
 except Exception:
-    LAMA_AVAILABLE = False
+    LAMA_ONNX_AVAILABLE = False
 
 try:
     from google import genai
@@ -132,9 +132,11 @@ if FSRCNN_PATH.exists() and hasattr(cv2, "dnn_superres"):
         fsrcnn_model = None
 
 lama_model = None
-if LAMA_AVAILABLE:
+if LAMA_ONNX_AVAILABLE:
     try:
-        lama_model = SimpleLama()
+        candidate_lama = LamaInpainterONNX()
+        if candidate_lama.session is not None:
+            lama_model = candidate_lama
     except Exception:
         lama_model = None
 
@@ -270,71 +272,11 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
     return restored, f"{strategy_name} • Bulanıklık: %{blur_pct} • Güç: {dose}/5"
 
 
-def progressive_inpaint_and_blend(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """
-    Çok ölçekli piramit onarımı + komşu doku greni eşleştirme + Poisson kenar kaynaştırma.
-    Geniş alanlarda bile çamurlaşma ve dikdörtgen iz bırakmadan arka planı örer.
-    """
-    h, w = img.shape[:2]
-    ys, xs = np.where(mask > 0)
-    if len(xs) == 0:
-        return img.copy()
-
-    # 1. Çok Ölçekli Piramit Onarımı (Kaba yapıdan ince detaya kademeli doldurma)
-    scales = [0.25, 0.5, 1.0]
-    current_img = img.copy()
-
-    for sc in scales:
-        if sc < 1.0:
-            sh, sw = max(16, int(h * sc)), max(16, int(w * sc))
-            s_img = cv2.resize(current_img, (sw, sh), interpolation=cv2.INTER_AREA)
-            s_mask = cv2.resize(mask, (sw, sh), interpolation=cv2.INTER_NEAREST)
-            _, s_mask = cv2.threshold(s_mask, 10, 255, cv2.THRESH_BINARY)
-
-            ns = cv2.inpaint(s_img, s_mask, inpaintRadius=5, flags=cv2.INPAINT_NS)
-            telea = cv2.inpaint(s_img, s_mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
-            s_filled = cv2.addWeighted(ns, 0.5, telea, 0.5, 0)
-
-            up_filled = cv2.resize(s_filled, (w, h), interpolation=cv2.INTER_CUBIC)
-            alpha_sc = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (11, 11), 3.0)[:, :, None]
-            current_img = np.clip(
-                current_img.astype(np.float32) * (1.0 - alpha_sc) + up_filled.astype(np.float32) * alpha_sc,
-                0, 255
-            ).astype(np.uint8)
-        else:
-            # Tam çözünürlükte çift geçişli kenar yönlü tamamlama
-            ns = cv2.inpaint(current_img, mask, inpaintRadius=4, flags=cv2.INPAINT_NS)
-            telea = cv2.inpaint(current_img, mask, inpaintRadius=4, flags=cv2.INPAINT_TELEA)
-            base_res = cv2.addWeighted(ns, 0.55, telea, 0.45, 0)
-
-    # 2. Çevre Dokusundan Doğal Gren (Noise/Texture) Sentezi (Plastik görünümü yok eder)
-    ring_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
-    ring_mask = cv2.subtract(cv2.dilate(mask, ring_kernel, iterations=1), mask)
-    if np.count_nonzero(ring_mask) > 30:
-        blurred_orig = cv2.GaussianBlur(img.astype(np.float32), (5, 5), 1.2)
-        high_freq = img.astype(np.float32) - blurred_orig
-        ring_pixels = high_freq[ring_mask > 0]
-        noise_std = np.clip(np.std(ring_pixels, axis=0), 1.0, 9.0)
-
-        rng = np.random.default_rng(42)
-        synth_grain = rng.normal(0.0, noise_std, size=(h, w, 3)).astype(np.float32)
-        synth_grain = cv2.GaussianBlur(synth_grain, (3, 3), 0.6)
-        base_res = np.clip(base_res.astype(np.float32) + synth_grain, 0, 255).astype(np.uint8)
-
-    # 3. Seamless Poisson Blending ile Işık ve Renk Geçişini Kilitle
-    y1, y2 = int(ys.min()), int(ys.max())
-    x1, x2 = int(xs.min()), int(xs.max())
-    center = ((x1 + x2) // 2, (y1 + y2) // 2)
-    try:
-        # Sınıra çok yakın değilse Poisson kaynak kullan
-        if x1 > 4 and y1 > 4 and x2 < w - 5 and y2 < h - 5:
-            poisson_out = cv2.seamlessClone(base_res, img, mask, center, cv2.NORMAL_CLONE)
-            base_res = cv2.addWeighted(poisson_out, 0.65, base_res, 0.35, 0)
-    except Exception:
-        pass
-
-    # 4. Yumuşak Alfa Geçişi
-    soft_alpha = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (9, 9), 2.2)[:, :, None]
+def fallback_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    ns = cv2.inpaint(img, mask, inpaintRadius=4, flags=cv2.INPAINT_NS)
+    telea = cv2.inpaint(img, mask, inpaintRadius=4, flags=cv2.INPAINT_TELEA)
+    base_res = cv2.addWeighted(ns, 0.55, telea, 0.45, 0)
+    soft_alpha = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (5, 5), 1.2)[:, :, None]
     out = img.astype(np.float32) * (1.0 - soft_alpha) + base_res.astype(np.float32) * soft_alpha
     return np.clip(out, 0, 255).astype(np.uint8)
 
@@ -347,41 +289,23 @@ def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "a
     if np.count_nonzero(binary_mask) == 0:
         return img.copy(), "Maske alanı seçilmedi"
 
-    # Fırça kenarındaki gölgeleri yakalamak için dengeli genişletme
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    # Kıyafet/nesne kenarındaki gölgeyi yakalamak için kontrollü 5px genişletme
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
     dilated_mask = cv2.dilate(binary_mask, kernel, iterations=1)
-
-    ys, xs = np.where(dilated_mask > 0)
-    edge_margin = 14
-    if xs.min() <= edge_margin:
-        dilated_mask[ys.min():ys.max() + 1, 0:xs.min() + 1] = 255
-    if xs.max() >= w - 1 - edge_margin:
-        dilated_mask[ys.min():ys.max() + 1, xs.max():w] = 255
-    if ys.min() <= edge_margin:
-        dilated_mask[0:ys.min() + 1, xs.min():xs.max() + 1] = 255
-    if ys.max() >= h - 1 - edge_margin:
-        dilated_mask[ys.max():h, xs.min():xs.max() + 1] = 255
 
     masked_pixels = int(np.count_nonzero(dilated_mask))
     area_pct = round((masked_pixels / max(h * w, 1)) * 100.0, 2)
 
     if lama_model is not None and mode != "opencv":
         try:
-            from PIL import Image
-            rgb_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
-            pil_mask = Image.fromarray(dilated_mask)
-            result_pil = lama_model(rgb_img, pil_mask)
-            result_bgr = cv2.cvtColor(np.array(result_pil), cv2.COLOR_RGB2BGR)
-            if result_bgr.shape[:2] != (h, w):
-                result_bgr = cv2.resize(result_bgr, (w, h))
-            soft_alpha = cv2.GaussianBlur(dilated_mask.astype(np.float32) / 255.0, (7, 7), 2.0)[:, :, None]
-            blended = img.astype(np.float32) * (1.0 - soft_alpha) + result_bgr.astype(np.float32) * soft_alpha
-            return np.clip(blended, 0, 255).astype(np.uint8), f"Alan: %{area_pct} → LaMa AI"
-        except Exception:
-            pass
+            cleaned = lama_model.inpaint(img, dilated_mask)
+            gc.collect()
+            return cleaned, f"Alan: %{area_pct} → LaMa Derin Öğrenme AI (Arka Plan Doku Sentezi)"
+        except Exception as e:
+            print(f"[Pixera] LaMa çalışma hatası: {e}")
 
-    cleaned = progressive_inpaint_and_blend(img, dilated_mask)
-    return cleaned, f"Alan: %{area_pct} → Piramit Doku & Kusursuz Tamamlama"
+    cleaned = fallback_inpaint(img, dilated_mask)
+    return cleaned, f"Alan: %{area_pct} → OpenCV Kenar Tamamlama"
 
 
 def save_history_record(
