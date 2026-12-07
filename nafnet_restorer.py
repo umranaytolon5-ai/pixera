@@ -1,184 +1,40 @@
 import os
-import urllib.request
-import numpy as np
 import cv2
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
+import numpy as np
 
-MODEL_URL = "https://huggingface.co/datasets/leonelhs/nafnet/resolve/main/NAFNet-GoPro-width32.pth"
-MODEL_PATH = os.path.join("models", "NAFNet-GoPro-width32.pth")
+try:
+    import onnxruntime as ort
+    ORT_AVAILABLE = True
+except Exception:
+    ORT_AVAILABLE = False
 
-
-class LayerNormFunction(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, x, weight, bias, eps):
-        ctx.eps = eps
-        N, C, H, W = x.size()
-        mu = x.mean(1, keepdim=True)
-        var = (x - mu).pow(2).mean(1, keepdim=True)
-        y = (x - mu) / (var + eps).sqrt()
-        ctx.save_for_backward(y, var, weight)
-        y = weight.view(1, C, 1, 1) * y + bias.view(1, C, 1, 1)
-        return y
-
-    @staticmethod
-    def backward(ctx, grad_output):
-        eps = ctx.eps
-        N, C, H, W = grad_output.size()
-        y, var, weight = ctx.saved_variables
-        g = grad_output * weight.view(1, C, 1, 1)
-        mean_g = g.mean(dim=1, keepdim=True)
-        mean_gy = (g * y).mean(dim=1, keepdim=True)
-        gx = 1. / torch.sqrt(var + eps) * (g - y * mean_gy - mean_g)
-        return gx, (grad_output * y).sum(dim=3).sum(dim=2).sum(dim=0), grad_output.sum(dim=3).sum(dim=2).sum(dim=0), None
-
-
-class LayerNorm2d(nn.Module):
-    def __init__(self, channels, eps=1e-6):
-        super().__init__()
-        self.register_parameter('weight', nn.Parameter(torch.ones(channels)))
-        self.register_parameter('bias', nn.Parameter(torch.zeros(channels)))
-        self.eps = eps
-
-    def forward(self, x):
-        return LayerNormFunction.apply(x, self.weight, self.bias, self.eps)
-
-
-class SimpleGate(nn.Module):
-    def forward(self, x):
-        x1, x2 = x.chunk(2, dim=1)
-        return x1 * x2
-
-
-class NAFBlock(nn.Module):
-    def __init__(self, c, DW_Expand=2, FFN_Expand=2, drop_out_rate=0.):
-        super().__init__()
-        dw_channel = c * DW_Expand
-        self.conv1 = nn.Conv2d(c, dw_channel, 1, 1, 0, bias=True)
-        self.conv2 = nn.Conv2d(dw_channel, dw_channel, 3, 1, 1, groups=dw_channel, bias=True)
-        self.conv3 = nn.Conv2d(dw_channel // 2, c, 1, 1, 0, bias=True)
-
-        self.sca = nn.Sequential(
-            nn.AdaptiveAvgPool2d(1),
-            nn.Conv2d(dw_channel // 2, dw_channel // 2, 1, 1, 0, bias=True),
-        )
-        self.sg = SimpleGate()
-
-        ffn_channel = FFN_Expand * c
-        self.conv4 = nn.Conv2d(c, ffn_channel, 1, 1, 0, bias=True)
-        self.conv5 = nn.Conv2d(ffn_channel // 2, c, 1, 1, 0, bias=True)
-
-        self.norm1 = LayerNorm2d(c)
-        self.norm2 = LayerNorm2d(c)
-
-        self.dropout1 = nn.Dropout(drop_out_rate) if drop_out_rate > 0. else nn.Identity()
-        self.dropout2 = nn.Dropout(drop_out_rate) if drop_out_rate > 0. else nn.Identity()
-
-        self.beta = nn.Parameter(torch.zeros((1, c, 1, 1)), requires_grad=True)
-        self.gamma = nn.Parameter(torch.zeros((1, c, 1, 1)), requires_grad=True)
-
-    def forward(self, inp):
-        x = self.norm1(inp)
-        x = self.conv1(x)
-        x = self.conv2(x)
-        x = self.sg(x)
-        x = x * self.sca(x)
-        x = self.conv3(x)
-        x = self.dropout1(x)
-        y = inp + x * self.beta
-
-        x = self.conv4(self.norm2(y))
-        x = self.sg(x)
-        x = self.conv5(x)
-        x = self.dropout2(x)
-        return y + x * self.gamma
-
-
-class NAFNet(nn.Module):
-    def __init__(self, img_channel=3, width=32, middle_blk_num=1, enc_blk_nums=[1, 1, 1, 28], dec_blk_nums=[1, 1, 1, 1]):
-        super().__init__()
-        self.intro = nn.Conv2d(img_channel, width, 3, 1, 1, bias=True)
-        self.ending = nn.Conv2d(width, img_channel, 3, 1, 1, bias=True)
-
-        self.encoders = nn.ModuleList()
-        self.decoders = nn.ModuleList()
-        self.middle_blks = nn.ModuleList()
-        self.ups = nn.ModuleList()
-        self.downs = nn.ModuleList()
-
-        chan = width
-        for num in enc_blk_nums:
-            self.encoders.append(nn.Sequential(*[NAFBlock(chan) for _ in range(num)]))
-            self.downs.append(nn.Conv2d(chan, 2 * chan, 2, 2))
-            chan = chan * 2
-
-        self.middle_blks = nn.Sequential(*[NAFBlock(chan) for _ in range(middle_blk_num)])
-
-        for num in dec_blk_nums:
-            self.ups.append(nn.Sequential(nn.Conv2d(chan, chan * 2, 1, bias=False), nn.PixelShuffle(2)))
-            chan = chan // 2
-            self.decoders.append(nn.Sequential(*[NAFBlock(chan) for _ in range(num)]))
-
-        self.padder_size = 2 ** len(self.encoders)
-
-    def forward(self, inp):
-        B, C, H, W = inp.shape
-        inp = self.check_image_size(inp)
-        x = self.intro(inp)
-        encs = []
-
-        for encoder, down in zip(self.encoders, self.downs):
-            x = encoder(x)
-            encs.append(x)
-            x = down(x)
-
-        x = self.middle_blks(x)
-
-        for decoder, up, enc_skip in zip(self.decoders, self.ups, encs[::-1]):
-            x = up(x)
-            x = x + enc_skip
-            x = decoder(x)
-
-        x = self.ending(x)
-        x = x + inp
-        return x[:, :, :H, :W]
-
-    def check_image_size(self, x):
-        _, _, h, w = x.size()
-        mod_pad_h = (self.padder_size - h % self.padder_size) % self.padder_size
-        mod_pad_w = (self.padder_size - w % self.padder_size) % self.padder_size
-        return F.pad(x, (0, mod_pad_w, 0, mod_pad_h), 'reflect')
+ONNX_MODEL_PATH = os.path.join("models", "nafnet_w32.onnx")
 
 
 class NAFNetDeblurrer:
     def __init__(self):
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.model = None
-        self._load_model()
+        self.session = None
+        self.input_dtype = np.float32
+        if ORT_AVAILABLE and os.path.exists(ONNX_MODEL_PATH):
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = 2
+            opts.enable_mem_pattern = False
+            self.session = ort.InferenceSession(
+                ONNX_MODEL_PATH,
+                sess_options=opts,
+                providers=["CPUExecutionProvider"]
+            )
+            inp_type = self.session.get_inputs()[0].type
+            if "float16" in inp_type:
+                self.input_dtype = np.float16
 
-    def _load_model(self):
-        os.makedirs("models", exist_ok=True)
-        if not os.path.exists(MODEL_PATH):
-            print("NAFNet ağırlıkları indiriliyor, lütfen bekleyin...")
-            urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
-
-        # MODEL_URL (NAFNet-GoPro-width32.pth) ile birebir eşleşen width=32 mimarisi
-        net = NAFNet(img_channel=3, width=32, middle_blk_num=1, enc_blk_nums=[1, 1, 1, 28], dec_blk_nums=[1, 1, 1, 1])
-        checkpoint = torch.load(MODEL_PATH, map_location=self.device, weights_only=True)
-        state_dict = checkpoint.get("params", checkpoint)
-        net.load_state_dict(state_dict, strict=True)
-        net.eval()
-        self.model = net.to(self.device)
-
-    @torch.no_grad()
     def deblur(self, bgr_image: np.ndarray, passes: int = 1) -> np.ndarray:
-        if self.model is None:
+        if self.session is None:
             return bgr_image
 
         h, w = bgr_image.shape[:2]
         # Render 512 MB RAM sınırını aşmamak için güvenli boyut
-        max_dim = 960
+        max_dim = 768
         scale = 1.0
         if max(h, w) > max_dim:
             scale = max_dim / max(h, w)
@@ -186,14 +42,22 @@ class NAFNetDeblurrer:
         else:
             work_img = bgr_image.copy()
 
+        # NAFNet 16'nın katı boyutlar bekler
+        wh, ww = work_img.shape[:2]
+        pad_h = (16 - wh % 16) % 16
+        pad_w = (16 - ww % 16) % 16
+        if pad_h > 0 or pad_w > 0:
+            work_img = cv2.copyMakeBorder(work_img, 0, pad_h, 0, pad_w, cv2.BORDER_REFLECT)
+
         rgb = cv2.cvtColor(work_img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-        tensor = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).to(self.device)
+        tensor = np.transpose(rgb, (2, 0, 1))[np.newaxis, :, :, :].astype(self.input_dtype)
 
         for _ in range(passes):
-            tensor = self.model(tensor).clamp(0, 1)
+            out = self.session.run(["output"], {"input": tensor})[0]
+            tensor = np.clip(out, 0.0, 1.0).astype(self.input_dtype)
 
-        out_np = tensor.squeeze(0).permute(1, 2, 0).cpu().numpy()
-        out_bgr = cv2.cvtColor((out_np * 255.0).astype(np.uint8), cv2.COLOR_RGB2BGR)
+        out_rgb = np.transpose(tensor[0].astype(np.float32), (1, 2, 0))[:wh, :ww, :]
+        out_bgr = cv2.cvtColor((out_rgb * 255.0).astype(np.uint8), cv2.COLOR_RGB2BGR)
 
         if scale != 1.0:
             out_bgr = cv2.resize(out_bgr, (w, h), interpolation=cv2.INTER_LANCZOS4)
