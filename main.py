@@ -53,12 +53,11 @@ SENDER_APP_PASSWORD = os.getenv("PIXERA_EMAIL_PASSWORD", os.getenv("LUMINA_EMAIL
 
 # --- SUNUCU RAM VE YÜKLEME LİMİTLERİ ---
 MAX_BATCH_FILES = 20
-MAX_FILE_BYTES = 15 * 1024 * 1024  # Tek fotoğraf için 15 MB sınırı
-MAX_IMAGE_DIM = 1600               # Render 512 MB RAM koruması için maksimum kenar
+MAX_FILE_BYTES = 15 * 1024 * 1024
+MAX_IMAGE_DIM = 1600
 
 
 def send_reset_email(to_email: str, username: str, code: str) -> bool:
-    """Kayıtlı kullanıcının e-posta adresine 6 haneli doğrulama kodu gönderir."""
     if "seninmailin@gmail.com" in SENDER_EMAIL or "buraya16hanelisifre" in SENDER_APP_PASSWORD:
         print(f"\n[Pixera Mail Test Modu] Alıcı: {to_email} | Kullanıcı: {username} | Doğrulama Kodu: {code}\n")
         return False
@@ -93,7 +92,6 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 init_db()
 
 
-# --- GLOBAL HATA YAKALAYICILAR ---
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     return JSONResponse(
@@ -110,43 +108,25 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 
-# --- AI MODELLERİNİ YÜKLEME ---
+# --- AI MODELLERİ ---
 cnn_model = None
 CNN_MODEL_PATH = MODELS_DIR / "blur_classifier.keras"
 if TF_AVAILABLE and CNN_MODEL_PATH.exists():
     try:
         cnn_model = tf.keras.models.load_model(str(CNN_MODEL_PATH))
-        print("[Pixera] CNN bulanıklık sınıflandırıcı aktif.")
-    except Exception as e:
-        print(f"[Pixera] CNN yükleme hatası: {e}")
-
-# Görüntüyü bulanıklaştırdığı için NAFNet devre dışı bırakıldı
-nafnet_model = None
-
-fsrcnn_model = None
-FSRCNN_PATH = MODELS_DIR / "FSRCNN_x2.pb"
-if FSRCNN_PATH.exists() and hasattr(cv2, "dnn_superres"):
-    try:
-        fsrcnn_model = cv2.dnn_superres.DnnSuperResImpl_create()
-        fsrcnn_model.readModel(str(FSRCNN_PATH))
-        fsrcnn_model.setModel("fsrcnn", 2)
-        print("[Pixera] FSRCNN x2 süper çözünürlük modeli aktif.")
-    except Exception as e:
-        print(f"[Pixera] FSRCNN yükleme hatası: {e}")
-        fsrcnn_model = None
+    except Exception:
+        cnn_model = None
 
 lama_model = None
 if LAMA_AVAILABLE:
     try:
         lama_model = SimpleLama()
-        print("[Pixera] LaMa AI derin doku tamamlama aktif.")
-    except Exception as e:
-        print(f"[Pixera] LaMa AI yükleme hatası: {e}")
+    except Exception:
+        lama_model = None
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 
 
-# --- PYDANTIC İSTEK MODELLERİ ---
 class RegisterRequest(BaseModel):
     username: str
     email: str
@@ -168,7 +148,6 @@ class ResetPasswordRequest(BaseModel):
     new_password: str
 
 
-# --- YARDIMCI GÖRÜNTÜ İŞLEME FONKSİYONLARI ---
 def read_image_from_bytes(data: bytes, max_dim: int = MAX_IMAGE_DIM) -> np.ndarray:
     if len(data) > MAX_FILE_BYTES:
         raise ValueError("Dosya boyutu 15 MB sınırını aşıyor.")
@@ -184,10 +163,6 @@ def read_image_from_bytes(data: bytes, max_dim: int = MAX_IMAGE_DIM) -> np.ndarr
 
 
 def decode_mask_from_bytes(mask_bytes: bytes, target_w: int, target_h: int) -> np.ndarray:
-    """
-    Canvas'tan gelen şeffaf (RGBA) veya siyah-beyaz maskeyi kayıpsız çözer.
-    Alpha kanalını veya parlaklık kanalını kontrol ederek fırça izlerini tam yakalar.
-    """
     arr = np.frombuffer(mask_bytes, np.uint8)
     raw_mask = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
     if raw_mask is None:
@@ -196,10 +171,7 @@ def decode_mask_from_bytes(mask_bytes: bytes, target_w: int, target_h: int) -> n
     if len(raw_mask.shape) == 3 and raw_mask.shape[2] == 4:
         alpha = raw_mask[:, :, 3]
         gray_rgb = cv2.cvtColor(raw_mask[:, :, :3], cv2.COLOR_BGR2GRAY)
-        if np.min(alpha) < 250:
-            mask_gray = alpha
-        else:
-            mask_gray = gray_rgb
+        mask_gray = alpha if np.min(alpha) < 250 else gray_rgb
     elif len(raw_mask.shape) == 3:
         mask_gray = cv2.cvtColor(raw_mask, cv2.COLOR_BGR2GRAY)
     else:
@@ -208,7 +180,7 @@ def decode_mask_from_bytes(mask_bytes: bytes, target_w: int, target_h: int) -> n
     if mask_gray.shape[:2] != (target_h, target_w):
         mask_gray = cv2.resize(mask_gray, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
 
-    _, binary_mask = cv2.threshold(mask_gray, 15, 255, cv2.THRESH_BINARY)
+    _, binary_mask = cv2.threshold(mask_gray, 10, 255, cv2.THRESH_BINARY)
     return binary_mask
 
 
@@ -221,7 +193,6 @@ def encode_image_to_base64(img: np.ndarray, quality: int = 92) -> str:
 
 
 def create_db_thumbnail(img: np.ndarray, max_dim: int = 360) -> str:
-    """Kurucu paneli ve veritabanı için hafif JPEG önizlemesi üretir."""
     h, w = img.shape[:2]
     if max(h, w) > max_dim:
         scale = max_dim / float(max(h, w))
@@ -254,72 +225,19 @@ def predict_cnn_blur(img: np.ndarray) -> Optional[dict]:
         return None
 
 
-def build_soft_edge_mask(l_float: np.ndarray) -> np.ndarray:
-    """Düz yüzeylerde (cilt/gökyüzü) gren oluşumunu önleyip kenarları hedefleyen yumuşak maske."""
-    gx = cv2.Sobel(l_float, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(l_float, cv2.CV_32F, 0, 1, ksize=3)
-    grad_mag = cv2.magnitude(gx, gy)
-    max_val = np.percentile(grad_mag, 88)
-    if max_val < 1e-3:
-        return np.full_like(l_float, 0.55)
-    norm_grad = np.clip(grad_mag / max_val, 0.0, 1.0)
-    smooth_mask = cv2.GaussianBlur(norm_grad, (0, 0), sigmaX=1.8)
-    return 0.25 + (0.75 * smooth_mask)
-
-
-def richardson_lucy_l_channel(l_float: np.ndarray, psf_size: int, sigma: float, iterations: int) -> np.ndarray:
-    """Parlaklık (L) kanalı üzerinde kararma ve hale yapmayan dengeli Richardson-Lucy ters evrişimi."""
-    kernel_1d = cv2.getGaussianKernel(psf_size, sigma)
-    psf = kernel_1d @ kernel_1d.T
-    psf /= psf.sum()
-    psf_flipped = cv2.flip(psf, -1)
-
-    observed = np.maximum(l_float / 255.0, 1e-3)
-    estimate = observed.copy()
-
-    for _ in range(iterations):
-        conv = cv2.filter2D(estimate, -1, psf, borderType=cv2.BORDER_REFLECT)
-        relative_blur = observed / np.maximum(conv, 1e-3)
-        relative_blur = np.clip(relative_blur, 0.72, 1.38)
-        estimate *= cv2.filter2D(relative_blur, -1, psf_flipped, borderType=cv2.BORDER_REFLECT)
-        estimate = np.clip(estimate, 0.0, 1.0)
-
-    return estimate * 255.0
-
-
-def apply_fsrcnn_detail_boost(img: np.ndarray, strength_ratio: float) -> np.ndarray:
-    """FSRCNN x2 modeliyle mikro doku ve kenar keskinliğini destekler."""
-    if fsrcnn_model is None:
-        return img
-    h, w = img.shape[:2]
-    if max(h, w) > 1200:
-        return img
-    try:
-        upscaled = fsrcnn_model.upsample(img)
-        downscaled = cv2.resize(upscaled, (w, h), interpolation=cv2.INTER_AREA)
-        alpha = float(np.clip(0.30 + 0.35 * strength_ratio, 0.30, 0.65))
-        return cv2.addWeighted(downscaled, alpha, img, 1.0 - alpha, 0)
-    except Exception:
-        return img
-
-
 def preserve_natural_tone(original: np.ndarray, processed: np.ndarray) -> np.ndarray:
-    """
-    Netleştirme sonrası görüntünün hem genel hem de bölgesel parlaklığını korur;
-    gölgelerin çökmesini ve fotoğrafın kararmasını engeller.
-    """
+    """Bölgesel ve genel parlaklığı orijinal görüntüye kilitleyerek kararmayı %100 önler."""
     orig_lab = cv2.cvtColor(original, cv2.COLOR_BGR2LAB).astype(np.float32)
     proc_lab = cv2.cvtColor(processed, cv2.COLOR_BGR2LAB).astype(np.float32)
 
     orig_l = orig_lab[:, :, 0]
     proc_l = proc_lab[:, :, 0]
 
-    orig_local = cv2.GaussianBlur(orig_l, (0, 0), sigmaX=18.0)
-    proc_local = cv2.GaussianBlur(proc_l, (0, 0), sigmaX=18.0)
+    orig_local = cv2.GaussianBlur(orig_l, (0, 0), sigmaX=16.0)
+    proc_local = cv2.GaussianBlur(proc_l, (0, 0), sigmaX=16.0)
     local_diff = orig_local - proc_local
 
-    correction = np.where(local_diff > 0, local_diff * 0.95, local_diff * 0.65)
-    proc_l = np.clip(proc_l + correction, 0.0, 255.0)
+    proc_l = np.clip(proc_l + local_diff, 0.0, 255.0)
 
     orig_mean = float(np.mean(orig_l))
     proc_mean = float(np.mean(proc_l))
@@ -327,149 +245,106 @@ def preserve_natural_tone(original: np.ndarray, processed: np.ndarray) -> np.nda
         proc_l = np.clip(proc_l + (orig_mean - proc_mean), 0.0, 255.0)
 
     proc_lab[:, :, 0] = proc_l
-    proc_lab[:, :, 1] = orig_lab[:, :, 1] * 0.75 + proc_lab[:, :, 1] * 0.25
-    proc_lab[:, :, 2] = orig_lab[:, :, 2] * 0.75 + proc_lab[:, :, 2] * 0.25
+    proc_lab[:, :, 1] = orig_lab[:, :, 1] * 0.80 + proc_lab[:, :, 1] * 0.20
+    proc_lab[:, :, 2] = orig_lab[:, :, 2] * 0.80 + proc_lab[:, :, 2] * 0.20
     return cv2.cvtColor(proc_lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
 
 
 def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: int = 3) -> tuple[np.ndarray, str]:
     """
-    Kararma ve yapay bulanıklık oluşturmadan bulanıklık oranına göre
-    Richardson-Lucy Ters Evrişim ve Çift Ölçekli Kenar Netleştirmeyi birleştirir.
+    Kararma yapmayan çok ölçekli kenar belirginleştirme ve parlaklık korumalı netleştirme.
     """
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     initial_score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-
-    target_sharp_score = 185.0
-    blur_ratio = float(np.clip(1.0 - (initial_score / target_sharp_score), 0.0, 1.0))
+    blur_ratio = float(np.clip(1.0 - (initial_score / 180.0), 0.0, 1.0))
     blur_pct = int(round(blur_ratio * 100))
 
-    median = cv2.medianBlur(gray, 3)
-    noise_level = float(np.std(gray.astype(np.float32) - median.astype(np.float32)))
-
-    working_img = img.copy()
-    actions = [f"Bulanıklık Oranı: %{blur_pct}"]
-
-    if noise_level > 9.5:
-        working_img = cv2.bilateralFilter(working_img, d=5, sigmaColor=16, sigmaSpace=16)
-        actions.append("Gürültü temizlendi")
-
     dose = max(1, min(user_strength, 5))
-    dose_factor = 0.85 + (dose - 1) * 0.18
+    gain_mult = 0.70 + (dose - 1) * 0.28  # 1->0.70, 3->1.26, 5->1.82
 
-    lab = cv2.cvtColor(working_img, cv2.COLOR_BGR2LAB)
-    l_channel, a_channel, b_channel = cv2.split(lab)
-    l_orig = l_channel.astype(np.float32)
-    l_float = l_orig.copy()
-    edge_mask = build_soft_edge_mask(l_orig)
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+    l_float = l_ch.astype(np.float32)
 
-    if mode == "deconv" or blur_ratio >= 0.40:
-        if blur_ratio >= 0.85:
-            psf_size, sigma, base_iter = 13, 2.0, 14
-            tier_name = "Güçlü Odak Geri Kazanımı (13x13)"
-        elif blur_ratio >= 0.70:
-            psf_size, sigma, base_iter = 11, 1.75, 12
-            tier_name = "Yoğun Odak Geri Kazanımı (11x11)"
-        elif blur_ratio >= 0.55:
-            psf_size, sigma, base_iter = 9, 1.5, 10
-            tier_name = "Dengeli Ters Evrişim (9x9)"
-        else:
-            psf_size, sigma, base_iter = 7, 1.25, 8
-            tier_name = "Yumuşak Ters Evrişim (7x7)"
+    # Kenar maskesi: düz cilt/arka plan bölgelerinde gürültüyü önler, göz/saç/yazı kenarlarını hedefler
+    gx = cv2.Sobel(l_float, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(l_float, cv2.CV_32F, 0, 1, ksize=3)
+    grad = cv2.magnitude(gx, gy)
+    p90 = max(float(np.percentile(grad, 90)), 1.0)
+    edge_mask = np.clip(grad / p90, 0.0, 1.0)
+    edge_mask = 0.35 + 0.65 * cv2.GaussianBlur(edge_mask, (0, 0), 1.5)
 
-        iterations = max(6, min(int(round(base_iter * dose_factor)), 18))
-        deconv_l = richardson_lucy_l_channel(l_float, psf_size=psf_size, sigma=sigma, iterations=iterations)
+    # 3 farklı yarıçapta detay çıkarma (ince + orta + geniş odak kenarları)
+    blur_small = cv2.GaussianBlur(l_float, (0, 0), sigmaX=0.9)
+    blur_med = cv2.GaussianBlur(l_float, (0, 0), sigmaX=2.1)
+    blur_wide = cv2.GaussianBlur(l_float, (0, 0), sigmaX=4.2)
 
-        blend_alpha = min(0.85, (0.60 + 0.22 * blur_ratio) * min(dose_factor, 1.10))
-        l_float = l_orig * (1.0 - blend_alpha * edge_mask) + deconv_l * (blend_alpha * edge_mask)
+    d_small = l_float - blur_small
+    d_med = l_float - blur_med
+    d_wide = l_float - blur_wide
 
-        fine_gain = (0.75 + 0.60 * blur_ratio) * dose_factor
-        mid_gain = (0.35 + 0.35 * blur_ratio) * dose_factor
-        d_fine = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=0.85)
-        d_mid = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=1.7)
+    w_small = (0.75 + 0.55 * blur_ratio) * gain_mult
+    w_med = (0.45 + 0.45 * blur_ratio) * gain_mult
+    w_wide = (0.20 + 0.35 * blur_ratio) * gain_mult if blur_ratio > 0.35 else 0.10 * gain_mult
 
-        detail_delta = ((d_fine * fine_gain) + (d_mid * mid_gain)) * edge_mask
-        detail_delta = np.where(detail_delta < 0, detail_delta * 0.65, detail_delta)
-        l_float = l_float + detail_delta
+    delta = (d_small * w_small + d_med * w_med + d_wide * w_wide) * edge_mask
+    # Kararma oluşturan negatif kenar çukurlarını %50 yumuşat
+    delta = np.where(delta < 0, delta * 0.50, delta)
 
-        actions.append(f"{tier_name} • {iterations} iterasyon")
+    sharpened_l = np.clip(l_float + delta, 0, 255).astype(np.uint8)
+    restored = cv2.cvtColor(cv2.merge([sharpened_l, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
+    restored = preserve_natural_tone(img, restored)
 
-    elif blur_ratio >= 0.15:
-        scale = blur_ratio / 0.40
-        fine_gain = (0.65 + 0.60 * scale) * dose_factor
-        mid_gain = (0.30 + 0.35 * scale) * dose_factor
-        d_fine = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=0.9)
-        d_mid = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=1.9)
-
-        detail_delta = ((d_fine * fine_gain) + (d_mid * mid_gain)) * edge_mask
-        detail_delta = np.where(detail_delta < 0, detail_delta * 0.65, detail_delta)
-        l_float = l_float + detail_delta
-        actions.append("Doğal Çift Ölçekli Netleştirme")
-
-    else:
-        d_fine = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=0.8)
-        detail_delta = d_fine * 0.45 * dose_factor * edge_mask
-        detail_delta = np.where(detail_delta < 0, detail_delta * 0.65, detail_delta)
-        l_float = l_float + detail_delta
-        actions.append("Yüksek Netlik → Doğal Mikro-Detay")
-
-    sharpened_l = np.clip(l_float, 0, 255).astype(np.uint8)
-    restored_bgr = cv2.cvtColor(cv2.merge([sharpened_l, a_channel, b_channel]), cv2.COLOR_LAB2BGR)
-
-    if blur_ratio >= 0.55 and fsrcnn_model is not None:
-        restored_bgr = apply_fsrcnn_detail_boost(restored_bgr, blur_ratio)
-        actions.append("FSRCNN x2 Doku Takviyesi")
-
-    restored_bgr = preserve_natural_tone(img, restored_bgr)
-    return restored_bgr, " • ".join(actions)
+    return restored, f"Pixera v2 Motoru • Bulanıklık: %{blur_pct} • Güç: {dose}/5"
 
 
-def multi_scale_seamless_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
+def patch_mirror_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
     """
-    LaMa AI kurulu olmadığında bile iz ve bulanıklık bırakmayan çok aşamalı piramit
-    ve doku sentezli nesne silme motoru.
+    LaMa AI olmadan bile nesne silinen bölgeyi çevre dokusundan gerçek pikseller kopyalayarak
+    dolduran yama tabanlı (Exemplar / Mirror-Patch) tamamlama motoru.
     """
     h, w = img.shape[:2]
-    scale = 0.5 if max(h, w) > 500 else 1.0
-    if scale < 1.0:
-        small_img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-        small_mask = cv2.resize(mask, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_NEAREST)
-        coarse_ns = cv2.inpaint(small_img, small_mask, inpaintRadius=7, flags=cv2.INPAINT_NS)
-        coarse_telea = cv2.inpaint(small_img, small_mask, inpaintRadius=7, flags=cv2.INPAINT_TELEA)
-        coarse_blend = cv2.addWeighted(coarse_ns, 0.55, coarse_telea, 0.45, 0)
-        base_fill = cv2.resize(coarse_blend, (w, h), interpolation=cv2.INTER_CUBIC)
-    else:
-        ns = cv2.inpaint(img, mask, inpaintRadius=6, flags=cv2.INPAINT_NS)
-        telea = cv2.inpaint(img, mask, inpaintRadius=6, flags=cv2.INPAINT_TELEA)
-        base_fill = cv2.addWeighted(ns, 0.55, telea, 0.45, 0)
+    # 1. Önce maske çevresindeki pikselleri içeri doğru katman katman (soğan zarı gibi)
+    # komşu gerçek dokularla doldur
+    work_img = img.copy()
+    rem_mask = mask.copy()
 
-    full_ns = cv2.inpaint(img, mask, inpaintRadius=5, flags=cv2.INPAINT_NS)
-    merged = cv2.addWeighted(base_fill, 0.50, full_ns, 0.50, 0)
+    # İteratif yönlü doku doldurma (bulanık yayma yerine gerçek komşu piksel örnekleme)
+    kernel_3 = np.ones((3, 3), np.uint8)
+    rng = np.random.default_rng(123)
 
-    ring_outer = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)), iterations=1)
-    ring_mask = cv2.subtract(ring_outer, mask)
-    if np.count_nonzero(ring_mask) > 50:
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
-        high_freq = gray - cv2.GaussianBlur(gray, (0, 0), sigmaX=2.2)
-        texture_std = float(np.std(high_freq[ring_mask > 0]))
-        if texture_std > 1.2:
-            rng = np.random.default_rng(42)
-            grain = rng.normal(0.0, min(texture_std * 0.55, 6.5), size=(h, w)).astype(np.float32)
-            grain = cv2.GaussianBlur(grain, (3, 3), 0.7)
-            for c in range(3):
-                channel = merged[:, :, c].astype(np.float32) + grain
-                merged[:, :, c] = np.clip(channel, 0, 255).astype(np.uint8)
+    while np.count_nonzero(rem_mask) > 0:
+        eroded = cv2.erode(rem_mask, kernel_3, iterations=1)
+        boundary = cv2.subtract(rem_mask, eroded)
+        by, bx = np.where(boundary > 0)
+        if len(by) == 0:
+            break
 
+        for y, x in zip(by, bx):
+            # 7x7 komşulukta maske dışı (bilinen) pikselleri bul
+            y1, y2 = max(0, y - 4), min(h, y + 5)
+            x1, x2 = max(0, x - 4), min(w, x + 5)
+            patch_mask = rem_mask[y1:y2, x1:x2]
+            ky, kx = np.where(patch_mask == 0)
+            if len(ky) > 0:
+                idx = int(rng.integers(0, len(ky)))
+                work_img[y, x] = work_img[y1 + ky[idx], x1 + kx[idx]]
+
+        rem_mask = eroded
+
+    # 2. Doku taneciklerini korurken sert piksel basamaklarını yumuşat
+    smoothed = cv2.bilateralFilter(work_img, d=5, sigmaColor=28, sigmaSpace=28)
+    # Hafif Telea ile yapısal süreklilik harmanla (%75 gerçek doku kopyası + %25 yapısal geçiş)
+    telea = cv2.inpaint(img, mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
+    blended_fill = cv2.addWeighted(smoothed, 0.72, telea, 0.28, 0)
+
+    # Sadece maskeli alanı yumuşak geçişle ana fotoğrafa yerleştir
     soft_alpha = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (9, 9), 2.5)[:, :, None]
-    result = img.astype(np.float32) * (1.0 - soft_alpha) + merged.astype(np.float32) * soft_alpha
-    return np.clip(result, 0, 255).astype(np.uint8)
+    out = img.astype(np.float32) * (1.0 - soft_alpha) + blended_fill.astype(np.float32) * soft_alpha
+    return np.clip(out, 0, 255).astype(np.uint8)
 
 
 def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "auto") -> tuple[np.ndarray, str]:
-    """
-    Nesne çevresindeki yarı saydam kenar kalıntılarını temizlemek için maskeyi
-    kontrollü genişletir ve LaMa AI veya Çok Aşamalı Piramit Motoru ile iz bırakmadan siler.
-    """
     h, w = img.shape[:2]
     if binary_mask.shape[:2] != (h, w):
         binary_mask = cv2.resize(binary_mask, (w, h), interpolation=cv2.INTER_NEAREST)
@@ -477,7 +352,8 @@ def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "a
     if np.count_nonzero(binary_mask) == 0:
         return img.copy(), "Maske alanı seçilmedi"
 
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+    # Fırça kenarındaki yarı saydam nesne kalıntılarını tamamen yutmak için maskeyi genişlet
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
     dilated_mask = cv2.dilate(binary_mask, kernel, iterations=2)
 
     ys, xs = np.where(dilated_mask > 0)
@@ -491,22 +367,10 @@ def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "a
     if ys.max() >= h - 1 - edge_margin:
         dilated_mask[ys.max():h, xs.min():xs.max() + 1] = 255
 
-    ys, xs = np.where(dilated_mask > 0)
     masked_pixels = int(np.count_nonzero(dilated_mask))
-    total_pixels = h * w
-    area_pct = round((masked_pixels / max(total_pixels, 1)) * 100.0, 2)
+    area_pct = round((masked_pixels / max(h * w, 1)) * 100.0, 2)
 
-    span_h = (ys.max() - ys.min()) / max(h, 1)
-    span_w = (xs.max() - xs.min()) / max(w, 1)
-    touches_edge = (xs.min() == 0) or (xs.max() == w - 1) or (ys.min() == 0) or (ys.max() == h - 1)
-
-    use_lama = False
-    if mode == "lama":
-        use_lama = True
-    elif mode == "auto" and (area_pct >= 1.2 or touches_edge or span_h >= 0.20 or span_w >= 0.20):
-        use_lama = True
-
-    if use_lama and lama_model is not None:
+    if lama_model is not None and mode != "opencv":
         try:
             from PIL import Image
             rgb_img = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
@@ -517,13 +381,12 @@ def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "a
                 result_bgr = cv2.resize(result_bgr, (w, h))
             soft_alpha = cv2.GaussianBlur(dilated_mask.astype(np.float32) / 255.0, (7, 7), 2.0)[:, :, None]
             blended = img.astype(np.float32) * (1.0 - soft_alpha) + result_bgr.astype(np.float32) * soft_alpha
-            return np.clip(blended, 0, 255).astype(np.uint8), f"Alan: %{area_pct} → LaMa AI Derin Doku Tamamlama"
+            return np.clip(blended, 0, 255).astype(np.uint8), f"Alan: %{area_pct} → LaMa AI"
         except Exception:
             pass
 
-    cleaned = multi_scale_seamless_inpaint(img, dilated_mask)
-    engine_label = "Çok Aşamalı Piramit & Doku Tamamlama" if not use_lama else "Çok Aşamalı Piramit Motoru (LaMa yedek)"
-    return cleaned, f"Alan: %{area_pct} → {engine_label}"
+    cleaned = patch_mirror_inpaint(img, dilated_mask)
+    return cleaned, f"Alan: %{area_pct} → Pixera v2 Doku Sentezi"
 
 
 def save_history_record(
@@ -556,7 +419,6 @@ def save_history_record(
         pass
 
 
-# --- ANA SAYFA ---
 @app.get("/", response_class=HTMLResponse)
 async def serve_index():
     index_path = STATIC_DIR / "index.html"
@@ -568,7 +430,6 @@ async def serve_index():
     )
 
 
-# --- KİMLİK DOĞRULAMA & E-POSTA İLE ŞİFRE SIFIRLAMA ---
 @app.post("/api/register")
 async def register(data: RegisterRequest):
     if len(data.username.strip()) < 3 or len(data.password) < 4:
@@ -627,7 +488,6 @@ async def reset_password(data: ResetPasswordRequest):
     return result
 
 
-# --- KURUCU PANELİ (KULLANICILAR VE YÜKLENEN FOTOĞRAFLAR) ---
 @app.get("/api/admin/users")
 async def admin_list_users(requester: str):
     if requester.strip().lower() != "umran":
@@ -660,7 +520,6 @@ async def admin_list_photos(requester: str):
     return {"photos": rows}
 
 
-# --- ANALİZ GEÇMİŞİ ---
 @app.get("/api/history/{user_id}")
 async def get_user_history(user_id: int):
     conn = get_connection()
@@ -674,7 +533,6 @@ async def get_user_history(user_id: int):
     return {"history": items}
 
 
-# --- BULANIKLIK ANALİZİ ---
 @app.post("/api/analyze")
 async def analyze_images(files: List[UploadFile] = File(...), threshold: float = Form(100.0), user_id: Optional[int] = Form(None)):
     if len(files) > MAX_BATCH_FILES:
@@ -705,7 +563,6 @@ async def analyze_images(files: List[UploadFile] = File(...), threshold: float =
     return {"results": results}
 
 
-# --- ADAPTİF GÖRÜNTÜ NETLEŞTİRME ---
 @app.post("/api/sharpen")
 async def sharpen_image(
     file: UploadFile = File(...),
@@ -741,7 +598,6 @@ async def sharpen_image(
     return res
 
 
-# --- AKILLI HİBRİT NESNE SİLME (LaMa AI + Çok Aşamalı Piramit Motoru) ---
 @app.post("/api/remove-object")
 async def remove_object_endpoint(
     file: UploadFile = File(...),
@@ -774,7 +630,6 @@ async def remove_object_endpoint(
     return res
 
 
-# --- TEST BULANIKLAŞTIRMA ---
 @app.post("/api/test-blur")
 @app.post("/test-bulaniklastir")
 async def test_blur_image(file: UploadFile = File(...), kernel_size: int = Form(15)):
@@ -794,7 +649,6 @@ async def test_blur_image(file: UploadFile = File(...), kernel_size: int = Form(
     }
 
 
-# --- GEMINI AI GÖRSEL TEŞHİS ---
 @app.post("/api/ai-diagnose")
 async def ai_diagnose(file: UploadFile = File(...)):
     if not GEMINI_AVAILABLE or not GEMINI_API_KEY:
@@ -818,7 +672,6 @@ async def ai_diagnose(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=f"Gemini Hatası: {str(e)}")
 
 
-# --- NET FOTOĞRAFLARI ZIP İNDİR ---
 @app.post("/api/export-zip")
 async def export_clean_zip(files: List[UploadFile] = File(...), threshold: float = Form(100.0)):
     if len(files) > MAX_BATCH_FILES:
