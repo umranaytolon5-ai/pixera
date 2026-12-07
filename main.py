@@ -1,266 +1,4 @@
 import os
-import sqlite3
-import hashlib
-import secrets
-from datetime import datetime, timedelta
-
-DB_NAME = "lumina.db"
-DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
-if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
-
-USE_POSTGRES = bool(DATABASE_URL)
-
-if USE_POSTGRES:
-    import psycopg2
-    from psycopg2.extras import RealDictCursor
-
-
-class _DBCursor:
-    def __init__(self, cursor, is_pg: bool):
-        self._cursor = cursor
-        self._is_pg = is_pg
-        self.lastrowid = None
-
-    def execute(self, sql: str, params=()):
-        if self._is_pg:
-            pg_sql = sql.replace("?", "%s")
-            is_insert = pg_sql.lstrip().upper().startswith("INSERT INTO")
-            if is_insert and "RETURNING" not in pg_sql.upper():
-                pg_sql = pg_sql.rstrip().rstrip(";") + " RETURNING id"
-                self._cursor.execute(pg_sql, params)
-                row = self._cursor.fetchone()
-                self.lastrowid = row["id"] if row else None
-                return self
-            self._cursor.execute(pg_sql, params)
-        else:
-            self._cursor.execute(sql, params)
-            self.lastrowid = self._cursor.lastrowid
-        return self
-
-    def fetchone(self):
-        row = self._cursor.fetchone()
-        return dict(row) if row is not None else None
-
-    def fetchall(self):
-        rows = self._cursor.fetchall()
-        return [dict(r) for r in rows]
-
-
-class _DBConn:
-    def __init__(self, conn, is_pg: bool):
-        self._conn = conn
-        self._is_pg = is_pg
-
-    def cursor(self):
-        if self._is_pg:
-            return _DBCursor(self._conn.cursor(cursor_factory=RealDictCursor), True)
-        return _DBCursor(self._conn.cursor(), False)
-
-    def commit(self):
-        self._conn.commit()
-
-    def close(self):
-        self._conn.close()
-
-
-def get_connection():
-    if USE_POSTGRES:
-        conn = psycopg2.connect(DATABASE_URL)
-        return _DBConn(conn, True)
-    conn = sqlite3.connect(DB_NAME)
-    conn.row_factory = sqlite3.Row
-    return _DBConn(conn, False)
-
-
-def hash_password(password: str) -> str:
-    return hashlib.sha256(password.encode("utf-8")).hexdigest()
-
-
-def init_db():
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    if USE_POSTGRES:
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS users (
-                id SERIAL PRIMARY KEY,
-                username TEXT UNIQUE NOT NULL,
-                email TEXT UNIQUE,
-                password_hash TEXT NOT NULL,
-                reset_code TEXT,
-                reset_code_expires TEXT,
-                is_founder INTEGER DEFAULT 0,
-                created_at TEXT NOT NULL
-            )
-        """)
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS history (
-                id SERIAL PRIMARY KEY,
-                user_id INTEGER NOT NULL REFERENCES users (id),
-                filename TEXT NOT NULL,
-                blur_score REAL,
-                status TEXT,
-                sharpness_change REAL,
-                ai_diagnosis TEXT,
-                preview_data TEXT,
-                created_at TEXT NOT NULL
-            )
-        """)
-        cursor.execute("ALTER TABLE history ADD COLUMN IF NOT EXISTS preview_data TEXT")
-    else:
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT UNIQUE NOT NULL,
-                email TEXT UNIQUE,
-                password_hash TEXT NOT NULL,
-                reset_code TEXT,
-                reset_code_expires TEXT,
-                is_founder INTEGER DEFAULT 0,
-                created_at TEXT NOT NULL
-            )
-        """)
-
-        cursor.execute("PRAGMA table_info(users)")
-        columns = [col["name"] for col in cursor.fetchall()]
-        if "email" not in columns:
-            cursor.execute("ALTER TABLE users ADD COLUMN email TEXT")
-        if "reset_code" not in columns:
-            cursor.execute("ALTER TABLE users ADD COLUMN reset_code TEXT")
-        if "reset_code_expires" not in columns:
-            cursor.execute("ALTER TABLE users ADD COLUMN reset_code_expires TEXT")
-
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id INTEGER NOT NULL,
-                filename TEXT NOT NULL,
-                blur_score REAL,
-                status TEXT,
-                sharpness_change REAL,
-                ai_diagnosis TEXT,
-                preview_data TEXT,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users (id)
-            )
-        """)
-
-        cursor.execute("PRAGMA table_info(history)")
-        hist_cols = [col["name"] for col in cursor.fetchall()]
-        if "preview_data" not in hist_cols:
-            cursor.execute("ALTER TABLE history ADD COLUMN preview_data TEXT")
-
-    conn.commit()
-    conn.close()
-
-
-def create_user(username: str, email: str, password: str):
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    username_clean = username.strip().lower()
-    email_clean = email.strip().lower()
-    is_founder = 1 if username_clean == "umran" else 0
-
-    try:
-        cursor.execute("SELECT id FROM users WHERE email = ?", (email_clean,))
-        if cursor.fetchone():
-            return {"error": "Bu e-posta adresi zaten kayıtlı."}
-
-        cursor.execute("SELECT id FROM users WHERE username = ?", (username_clean,))
-        if cursor.fetchone():
-            return {"error": "Bu kullanıcı adı zaten alınmış."}
-
-        cursor.execute(
-            """
-            INSERT INTO users (username, email, password_hash, is_founder, created_at)
-            VALUES (?, ?, ?, ?, ?)
-            """,
-            (username_clean, email_clean, hash_password(password), is_founder, datetime.now().isoformat())
-        )
-        conn.commit()
-        user_id = cursor.lastrowid
-        return {
-            "id": user_id,
-            "username": username_clean,
-            "email": email_clean,
-            "is_founder": bool(is_founder)
-        }
-    except Exception as e:
-        return {"error": f"Kayıt sırasında hata oluştu: {e}"}
-    finally:
-        conn.close()
-
-
-def verify_user(username: str, password: str):
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "SELECT * FROM users WHERE username = ? AND password_hash = ?",
-        (username.strip().lower(), hash_password(password))
-    )
-    user = cursor.fetchone()
-    conn.close()
-    return dict(user) if user else None
-
-
-def create_email_reset_code(email: str):
-    conn = get_connection()
-    cursor = conn.cursor()
-    email_clean = email.strip().lower()
-
-    cursor.execute("SELECT id, username FROM users WHERE email = ?", (email_clean,))
-    user = cursor.fetchone()
-    if not user:
-        conn.close()
-        return None
-
-    code = f"{secrets.randbelow(900000) + 100000}"
-    expires = (datetime.now() + timedelta(minutes=15)).isoformat()
-
-    cursor.execute(
-        "UPDATE users SET reset_code = ?, reset_code_expires = ? WHERE id = ?",
-        (code, expires, user["id"])
-    )
-    conn.commit()
-    conn.close()
-    return {"username": user["username"], "code": code}
-
-
-def verify_and_reset_password(email: str, code: str, new_password: str) -> dict:
-    conn = get_connection()
-    cursor = conn.cursor()
-    email_clean = email.strip().lower()
-    code_clean = code.strip()
-
-    cursor.execute(
-        "SELECT id, reset_code, reset_code_expires FROM users WHERE email = ?",
-        (email_clean,)
-    )
-    user = cursor.fetchone()
-
-    if not user or not user["reset_code"] or user["reset_code"] != code_clean:
-        conn.close()
-        return {"success": False, "message": "E-posta veya doğrulama kodu hatalı."}
-
-    if user["reset_code_expires"] and datetime.now() > datetime.fromisoformat(user["reset_code_expires"]):
-        conn.close()
-        return {"success": False, "message": "Doğrulama kodunun süresi (15 dk) dolmuş. Yeni kod iste."}
-
-    cursor.execute(
-        """
-        UPDATE users
-        SET password_hash = ?, reset_code = NULL, reset_code_expires = NULL
-        WHERE id = ?
-        """,
-        (hash_password(new_password), user["id"])
-    )
-    conn.commit()
-    conn.close()
-    return {"success": True, "message": "Şifren başarıyla güncellendi!"}
-import os
 import io
 import gc
 import uuid
@@ -456,6 +194,39 @@ def read_image_from_bytes(data: bytes, max_dim: int = MAX_IMAGE_DIM) -> np.ndarr
     return img
 
 
+def decode_mask_from_bytes(mask_bytes: bytes, target_w: int, target_h: int) -> np.ndarray:
+    """
+    Canvas'tan gelen şeffaf (RGBA) veya siyah-beyaz maskeyi kayıpsız çözer.
+    Alpha kanalını veya parlaklık kanalını kontrol ederek fırça izlerini tam yakalar.
+    """
+    arr = np.frombuffer(mask_bytes, np.uint8)
+    raw_mask = cv2.imdecode(arr, cv2.IMREAD_UNCHANGED)
+    if raw_mask is None:
+        raise ValueError("Maske verisi okunamadı.")
+
+    if len(raw_mask.shape) == 3 and raw_mask.shape[2] == 4:
+        # RGBA PNG geldiyse hem alpha kanalını hem RGB parlaklığını birleştir
+        alpha = raw_mask[:, :, 3]
+        gray_rgb = cv2.cvtColor(raw_mask[:, :, :3], cv2.COLOR_BGR2GRAY)
+        # Eğer görüntü tamamen opak (alpha=255) siyah zemin üzerine beyaz çizimse gray_rgb kullan,
+        # şeffaf zemin üzerine renkli fırçaysa alpha kullan
+        if np.min(alpha) < 250:
+            mask_gray = alpha
+        else:
+            mask_gray = gray_rgb
+    elif len(raw_mask.shape) == 3:
+        mask_gray = cv2.cvtColor(raw_mask, cv2.COLOR_BGR2GRAY)
+    else:
+        mask_gray = raw_mask
+
+    if mask_gray.shape[:2] != (target_h, target_w):
+        mask_gray = cv2.resize(mask_gray, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+
+    # Anti-aliasing kenarlarını da yakalamak için düşük eşik (15) kullan
+    _, binary_mask = cv2.threshold(mask_gray, 15, 255, cv2.THRESH_BINARY)
+    return binary_mask
+
+
 def encode_image_to_base64(img: np.ndarray, quality: int = 92) -> str:
     success, buffer = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     if not success:
@@ -505,25 +276,27 @@ def build_soft_edge_mask(l_float: np.ndarray) -> np.ndarray:
     grad_mag = cv2.magnitude(gx, gy)
     max_val = np.percentile(grad_mag, 88)
     if max_val < 1e-3:
-        return np.full_like(l_float, 0.65)
+        return np.full_like(l_float, 0.55)
     norm_grad = np.clip(grad_mag / max_val, 0.0, 1.0)
     smooth_mask = cv2.GaussianBlur(norm_grad, (0, 0), sigmaX=1.8)
-    return 0.30 + (0.70 * smooth_mask)
+    return 0.25 + (0.75 * smooth_mask)
 
 
 def richardson_lucy_l_channel(l_float: np.ndarray, psf_size: int, sigma: float, iterations: int) -> np.ndarray:
-    """Parlaklık (L) kanalı üzerinde renk kayması yaratmayan Richardson-Lucy ters evrişimi."""
+    """Parlaklık (L) kanalı üzerinde kararma ve hale yapmayan dengeli Richardson-Lucy ters evrişimi."""
     kernel_1d = cv2.getGaussianKernel(psf_size, sigma)
     psf = kernel_1d @ kernel_1d.T
     psf /= psf.sum()
     psf_flipped = cv2.flip(psf, -1)
 
-    observed = np.maximum(l_float / 255.0, 1e-4)
+    observed = np.maximum(l_float / 255.0, 1e-3)
     estimate = observed.copy()
 
     for _ in range(iterations):
         conv = cv2.filter2D(estimate, -1, psf, borderType=cv2.BORDER_REFLECT)
-        relative_blur = observed / np.maximum(conv, 1e-4)
+        relative_blur = observed / np.maximum(conv, 1e-3)
+        # Aşırı karanlık çukurlar (ringing/kararma) oluşmasını önlemek için çarpanı sınırla
+        relative_blur = np.clip(relative_blur, 0.72, 1.38)
         estimate *= cv2.filter2D(relative_blur, -1, psf_flipped, borderType=cv2.BORDER_REFLECT)
         estimate = np.clip(estimate, 0.0, 1.0)
 
@@ -540,32 +313,50 @@ def apply_fsrcnn_detail_boost(img: np.ndarray, strength_ratio: float) -> np.ndar
     try:
         upscaled = fsrcnn_model.upsample(img)
         downscaled = cv2.resize(upscaled, (w, h), interpolation=cv2.INTER_AREA)
-        alpha = float(np.clip(0.35 + 0.45 * strength_ratio, 0.35, 0.80))
+        alpha = float(np.clip(0.30 + 0.35 * strength_ratio, 0.30, 0.65))
         return cv2.addWeighted(downscaled, alpha, img, 1.0 - alpha, 0)
     except Exception:
         return img
 
 
 def preserve_natural_tone(original: np.ndarray, processed: np.ndarray) -> np.ndarray:
-    """Netleştirme sonrası görüntünün aşırı kararmasını veya renk sapmasını dengeler."""
+    """
+    Netleştirme sonrası görüntünün hem genel hem de bölgesel parlaklığını korur;
+    gölgelerin çökmesini ve fotoğrafın kararmasını engeller.
+    """
     orig_lab = cv2.cvtColor(original, cv2.COLOR_BGR2LAB).astype(np.float32)
     proc_lab = cv2.cvtColor(processed, cv2.COLOR_BGR2LAB).astype(np.float32)
 
-    orig_mean = np.mean(orig_lab[:, :, 0])
-    proc_mean = np.mean(proc_lab[:, :, 0])
-    if proc_mean > 1.0:
-        diff = orig_mean - proc_mean
-        proc_lab[:, :, 0] = np.clip(proc_lab[:, :, 0] + diff * 0.85, 0, 255)
+    orig_l = orig_lab[:, :, 0]
+    proc_l = proc_lab[:, :, 0]
 
-    proc_lab[:, :, 1] = orig_lab[:, :, 1] * 0.65 + proc_lab[:, :, 1] * 0.35
-    proc_lab[:, :, 2] = orig_lab[:, :, 2] * 0.65 + proc_lab[:, :, 2] * 0.35
+    # 1. Lokal (bölgesel) parlaklık haritasını eşitle: gölgelerin kararmasını engeller
+    orig_local = cv2.GaussianBlur(orig_l, (0, 0), sigmaX=18.0)
+    proc_local = cv2.GaussianBlur(proc_l, (0, 0), sigmaX=18.0)
+    local_diff = orig_local - proc_local
+
+    # Kararan bölgeleri (local_diff > 0) %95 oranında geri aydınlat,
+    # aşırı parlayan bölgeleri %65 oranında yumuşat
+    correction = np.where(local_diff > 0, local_diff * 0.95, local_diff * 0.65)
+    proc_l = np.clip(proc_l + correction, 0.0, 255.0)
+
+    # 2. Genel parlaklık ortalamasını orijinalle birebir hizala
+    orig_mean = float(np.mean(orig_l))
+    proc_mean = float(np.mean(proc_l))
+    if proc_mean > 1.0:
+        proc_l = np.clip(proc_l + (orig_mean - proc_mean), 0.0, 255.0)
+
+    proc_lab[:, :, 0] = proc_l
+    # Renk doygunluğunu ve tonunu koru
+    proc_lab[:, :, 1] = orig_lab[:, :, 1] * 0.75 + proc_lab[:, :, 1] * 0.25
+    proc_lab[:, :, 2] = orig_lab[:, :, 2] * 0.75 + proc_lab[:, :, 2] * 0.25
     return cv2.cvtColor(proc_lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
 
 
 def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: int = 3) -> tuple[np.ndarray, str]:
     """
-    Bulanıklık oranına göre NAFNet AI, Ters Evrişim (Richardson-Lucy),
-    Çift Ölçekli Kenar Netleştirme ve FSRCNN x2 adımlarını otomatik birleştirir.
+    Kararma ve yapay kontrast oluşturmadan bulanıklık oranına göre
+    NAFNet AI, Richardson-Lucy Ters Evrişim ve Çift Ölçekli Kenar Netleştirmeyi birleştirir.
     """
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     initial_score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
@@ -581,11 +372,11 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
     actions = [f"Bulanıklık Oranı: %{blur_pct}"]
 
     if noise_level > 9.5:
-        working_img = cv2.bilateralFilter(working_img, d=5, sigmaColor=18, sigmaSpace=18)
+        working_img = cv2.bilateralFilter(working_img, d=5, sigmaColor=16, sigmaSpace=16)
         actions.append("Gürültü temizlendi")
 
     dose = max(1, min(user_strength, 5))
-    dose_factor = 0.90 + (dose - 1) * 0.1875
+    dose_factor = 0.80 + (dose - 1) * 0.15  # 0.80 - 1.40 arası dengeli aralık
 
     use_nafnet = (mode == "nafnet") or (mode == "auto" and blur_ratio >= 0.55)
     if use_nafnet and nafnet_model is not None:
@@ -604,49 +395,53 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
 
     if mode == "deconv" or blur_ratio >= 0.40:
         if blur_ratio >= 0.85:
-            psf_size, sigma, base_iter = 17, 2.6, 22
-            tier_name = "Ekstrem Odak Geri Kazanımı (17x17)"
+            psf_size, sigma, base_iter = 13, 2.0, 14
+            tier_name = "Güçlü Odak Geri Kazanımı (13x13)"
         elif blur_ratio >= 0.70:
-            psf_size, sigma, base_iter = 13, 2.1, 18
-            tier_name = "Yoğun Odak Geri Kazanımı (13x13)"
+            psf_size, sigma, base_iter = 11, 1.75, 12
+            tier_name = "Yoğun Odak Geri Kazanımı (11x11)"
         elif blur_ratio >= 0.55:
-            psf_size, sigma, base_iter = 9, 1.65, 14
-            tier_name = "Güçlü Ters Evrişim (9x9)"
+            psf_size, sigma, base_iter = 9, 1.5, 10
+            tier_name = "Dengeli Ters Evrişim (9x9)"
         else:
-            psf_size, sigma, base_iter = 7, 1.35, 10
-            tier_name = "Dengeli Ters Evrişim (7x7)"
+            psf_size, sigma, base_iter = 7, 1.25, 8
+            tier_name = "Yumuşak Ters Evrişim (7x7)"
 
-        iterations = max(8, min(int(round(base_iter * dose_factor)), 28))
+        iterations = max(6, min(int(round(base_iter * dose_factor)), 18))
         deconv_l = richardson_lucy_l_channel(l_float, psf_size=psf_size, sigma=sigma, iterations=iterations)
 
-        blend_alpha = min(0.98, (0.72 + 0.26 * blur_ratio) * min(dose_factor, 1.15))
+        blend_alpha = min(0.85, (0.60 + 0.22 * blur_ratio) * min(dose_factor, 1.10))
         l_float = l_orig * (1.0 - blend_alpha * edge_mask) + deconv_l * (blend_alpha * edge_mask)
 
-        fine_gain = (0.85 + 0.85 * blur_ratio) * dose_factor
-        mid_gain = (0.40 + 0.45 * blur_ratio) * dose_factor
+        fine_gain = (0.65 + 0.55 * blur_ratio) * dose_factor
+        mid_gain = (0.30 + 0.30 * blur_ratio) * dose_factor
         d_fine = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=0.85)
-        d_mid = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=1.8)
-        l_float = l_float + ((d_fine * fine_gain) + (d_mid * mid_gain)) * edge_mask
+        d_mid = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=1.7)
 
-        if blur_ratio >= 0.60:
-            clahe = cv2.createCLAHE(clipLimit=1.25, tileGridSize=(8, 8))
-            l_clahe = clahe.apply(np.clip(l_float, 0, 255).astype(np.uint8)).astype(np.float32)
-            l_float = l_float * 0.75 + l_clahe * 0.25
+        # Negatif (karartıcı) kenar sıçramalarını yumuşat, aydınlık detayları koru
+        detail_delta = ((d_fine * fine_gain) + (d_mid * mid_gain)) * edge_mask
+        detail_delta = np.where(detail_delta < 0, detail_delta * 0.65, detail_delta)
+        l_float = l_float + detail_delta
 
         actions.append(f"{tier_name} • {iterations} iterasyon")
 
     elif blur_ratio >= 0.15:
         scale = blur_ratio / 0.40
-        fine_gain = (0.70 + 0.75 * scale) * dose_factor
-        mid_gain = (0.35 + 0.40 * scale) * dose_factor
+        fine_gain = (0.55 + 0.55 * scale) * dose_factor
+        mid_gain = (0.25 + 0.30 * scale) * dose_factor
         d_fine = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=0.9)
-        d_mid = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=2.0)
-        l_float = l_float + ((d_fine * fine_gain) + (d_mid * mid_gain)) * edge_mask
-        actions.append("Orantılı Çift Ölçekli Netleştirme")
+        d_mid = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=1.9)
+
+        detail_delta = ((d_fine * fine_gain) + (d_mid * mid_gain)) * edge_mask
+        detail_delta = np.where(detail_delta < 0, detail_delta * 0.65, detail_delta)
+        l_float = l_float + detail_delta
+        actions.append("Doğal Çift Ölçekli Netleştirme")
 
     else:
         d_fine = l_float - cv2.GaussianBlur(l_float, (0, 0), sigmaX=0.8)
-        l_float = l_float + (d_fine * 0.45 * dose_factor * edge_mask)
+        detail_delta = d_fine * 0.40 * dose_factor * edge_mask
+        detail_delta = np.where(detail_delta < 0, detail_delta * 0.65, detail_delta)
+        l_float = l_float + detail_delta
         actions.append("Yüksek Netlik → Doğal Mikro-Detay")
 
     sharpened_l = np.clip(l_float, 0, 255).astype(np.uint8)
@@ -656,28 +451,73 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
         restored_bgr = apply_fsrcnn_detail_boost(restored_bgr, blur_ratio)
         actions.append("FSRCNN x2 Doku Takviyesi")
 
+    # Son adımda lokal ve genel parlaklığı orijinal fotoğrafla kilitle (kararmayı sıfırlar)
     restored_bgr = preserve_natural_tone(img, restored_bgr)
     return restored_bgr, " • ".join(actions)
 
 
-def smart_remove_object(img: np.ndarray, mask: np.ndarray, mode: str = "auto") -> tuple[np.ndarray, str]:
+def multi_scale_seamless_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
     """
-    Maskelenen nesnenin boyutuna ve kenara yakınlığına göre karar verir;
-    kenara yaklaşan maskeleri otomatik olarak en dış sınıra kadar uzatarak
-    kenar kalıntılarının (gri şerit/buğu) oluşmasını engeller.
+    LaMa AI kurulu olmadığında bile iz ve bulanıklık bırakmayan çok aşamalı piramit
+    ve doku sentezli nesne silme motoru.
     """
     h, w = img.shape[:2]
-    if mask.shape[:2] != (h, w):
-        mask = cv2.resize(mask, (w, h), interpolation=cv2.INTER_NEAREST)
+    # 1. Aşama: Küçültülmüş ölçekte kaba yapıyı (renk ve perspektif geçişini) doldur
+    scale = 0.5 if max(h, w) > 500 else 1.0
+    if scale < 1.0:
+        small_img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        small_mask = cv2.resize(mask, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_NEAREST)
+        coarse_ns = cv2.inpaint(small_img, small_mask, inpaintRadius=7, flags=cv2.INPAINT_NS)
+        coarse_telea = cv2.inpaint(small_img, small_mask, inpaintRadius=7, flags=cv2.INPAINT_TELEA)
+        coarse_blend = cv2.addWeighted(coarse_ns, 0.55, coarse_telea, 0.45, 0)
+        base_fill = cv2.resize(coarse_blend, (w, h), interpolation=cv2.INTER_CUBIC)
+    else:
+        ns = cv2.inpaint(img, mask, inpaintRadius=6, flags=cv2.INPAINT_NS)
+        telea = cv2.inpaint(img, mask, inpaintRadius=6, flags=cv2.INPAINT_TELEA)
+        base_fill = cv2.addWeighted(ns, 0.55, telea, 0.45, 0)
 
-    _, binary_mask = cv2.threshold(mask, 30, 255, cv2.THRESH_BINARY)
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    # 2. Aşama: Tam çözünürlükte çift yönlü inpaint ile birleştir
+    full_ns = cv2.inpaint(img, mask, inpaintRadius=5, flags=cv2.INPAINT_NS)
+    merged = cv2.addWeighted(base_fill, 0.50, full_ns, 0.50, 0)
+
+    # 3. Aşama: Silinen alana çevre dokusundan doğal mikro-gren aktar (plastik/bulanık lekeyi yok eder)
+    ring_outer = cv2.dilate(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25)), iterations=1)
+    ring_mask = cv2.subtract(ring_outer, mask)
+    if np.count_nonzero(ring_mask) > 50:
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        high_freq = gray - cv2.GaussianBlur(gray, (0, 0), sigmaX=2.2)
+        texture_std = float(np.std(high_freq[ring_mask > 0]))
+        if texture_std > 1.2:
+            rng = np.random.default_rng(42)
+            grain = rng.normal(0.0, min(texture_std * 0.55, 6.5), size=(h, w)).astype(np.float32)
+            grain = cv2.GaussianBlur(grain, (3, 3), 0.7)
+            for c in range(3):
+                channel = merged[:, :, c].astype(np.float32) + grain
+                merged[:, :, c] = np.clip(channel, 0, 255).astype(np.uint8)
+
+    # 4. Aşama: Maske sınırını yumuşak geçişle (feather) orijinal görüntüye kaynaştır
+    soft_alpha = cv2.GaussianBlur(mask.astype(np.float32) / 255.0, (9, 9), 2.5)[:, :, None]
+    result = img.astype(np.float32) * (1.0 - soft_alpha) + merged.astype(np.float32) * soft_alpha
+    return np.clip(result, 0, 255).astype(np.uint8)
+
+
+def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "auto") -> tuple[np.ndarray, str]:
+    """
+    Nesne çevresindeki yarı saydam kenar kalıntılarını temizlemek için maskeyi
+    kontrollü genişletir ve LaMa AI veya Çok Aşamalı Piramit Motoru ile iz bırakmadan siler.
+    """
+    h, w = img.shape[:2]
+    if binary_mask.shape[:2] != (h, w):
+        binary_mask = cv2.resize(binary_mask, (w, h), interpolation=cv2.INTER_NEAREST)
+
+    if np.count_nonzero(binary_mask) == 0:
+        return img.copy(), "Maske alanı seçilmedi"
+
+    # Fırça kenarında kalan nesne piksellerini tamamen kapsamak için genişlet (Dilation)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
     dilated_mask = cv2.dilate(binary_mask, kernel, iterations=2)
 
     ys, xs = np.where(dilated_mask > 0)
-    if len(xs) == 0:
-        return img.copy(), "Maske alanı seçilmedi"
-
     edge_margin = 25
     if xs.min() <= edge_margin:
         dilated_mask[ys.min():ys.max() + 1, 0:xs.min() + 1] = 255
@@ -700,7 +540,7 @@ def smart_remove_object(img: np.ndarray, mask: np.ndarray, mode: str = "auto") -
     use_lama = False
     if mode == "lama":
         use_lama = True
-    elif mode == "auto" and (area_pct >= 1.5 or touches_edge or span_h >= 0.22 or span_w >= 0.22):
+    elif mode == "auto" and (area_pct >= 1.2 or touches_edge or span_h >= 0.20 or span_w >= 0.20):
         use_lama = True
 
     if use_lama and lama_model is not None:
@@ -712,17 +552,16 @@ def smart_remove_object(img: np.ndarray, mask: np.ndarray, mode: str = "auto") -
             result_bgr = cv2.cvtColor(np.array(result_pil), cv2.COLOR_RGB2BGR)
             if result_bgr.shape[:2] != (h, w):
                 result_bgr = cv2.resize(result_bgr, (w, h))
-            return result_bgr, f"Alan: %{area_pct} (Kenar Hizalı) → LaMa AI Derin Doku Tamamlama"
+            # Sadece maskeli alanı yumuşak kenarla birleştirerek görüntü geri kalanını %100 koru
+            soft_alpha = cv2.GaussianBlur(dilated_mask.astype(np.float32) / 255.0, (7, 7), 2.0)[:, :, None]
+            blended = img.astype(np.float32) * (1.0 - soft_alpha) + result_bgr.astype(np.float32) * soft_alpha
+            return np.clip(blended, 0, 255).astype(np.uint8), f"Alan: %{area_pct} → LaMa AI Derin Doku Tamamlama"
         except Exception:
             pass
 
-    if not use_lama and mode != "lama":
-        cleaned = cv2.inpaint(img, dilated_mask, inpaintRadius=4, flags=cv2.INPAINT_TELEA)
-        return cleaned, f"Alan: %{area_pct} (Noktasal Küçük Nesne) → Hızlı OpenCV Telea"
-    else:
-        cleaned = cv2.inpaint(img, dilated_mask, inpaintRadius=7, flags=cv2.INPAINT_TELEA)
-        note = "LaMa AI kurulu değil, OpenCV kullanıldı" if use_lama else "OpenCV"
-        return cleaned, f"Alan: %{area_pct} → {note}"
+    cleaned = multi_scale_seamless_inpaint(img, dilated_mask)
+    engine_label = "Çok Aşamalı Piramit & Doku Tamamlama" if not use_lama else "Çok Aşamalı Piramit Motoru (LaMa yedek)"
+    return cleaned, f"Alan: %{area_pct} → {engine_label}"
 
 
 def save_history_record(
@@ -940,7 +779,7 @@ async def sharpen_image(
     return res
 
 
-# --- AKILLI HİBRİT NESNE SİLME (OpenCV Telea + LaMa AI) ---
+# --- AKILLI HİBRİT NESNE SİLME (LaMa AI + Çok Aşamalı Piramit Motoru) ---
 @app.post("/api/remove-object")
 async def remove_object_endpoint(
     file: UploadFile = File(...),
@@ -952,15 +791,12 @@ async def remove_object_endpoint(
     mask_bytes = await mask.read()
     try:
         img = read_image_from_bytes(img_bytes)
+        h, w = img.shape[:2]
+        binary_mask = decode_mask_from_bytes(mask_bytes, target_w=w, target_h=h)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    mask_arr = np.frombuffer(mask_bytes, np.uint8)
-    mask_img = cv2.imdecode(mask_arr, cv2.IMREAD_GRAYSCALE)
-    if mask_img is None:
-        raise HTTPException(status_code=400, detail="Maske verisi okunamadı.")
-
-    cleaned_img, strategy_used = smart_remove_object(img, mask_img, mode=mode)
+    cleaned_img, strategy_used = smart_remove_object(img, binary_mask, mode=mode)
     final_score = calculate_blur_score(cleaned_img)
     thumb_b64 = create_db_thumbnail(img)
     save_history_record(user_id, file.filename, final_score, "Nesne Silindi", preview_data=thumb_b64)
