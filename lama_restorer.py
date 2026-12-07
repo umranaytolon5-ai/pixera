@@ -16,8 +16,10 @@ except Exception:
 
 LAMA_MODEL_PATH = os.path.join("models", "lama_fp16.onnx")
 LAMA_MODEL_URLS = [
-    "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp16.onnx?download=true",
-    "https://huggingface.co/smartywu/big-lama/resolve/main/lama_fp16.onnx?download=true",
+    "https://huggingface.co/Carve/LaMa-ONNX/resolve/main/lama_fp16.onnx",
+    "https://huggingface.co/akhaliq/lama/resolve/main/lama.onnx",
+    "https://huggingface.co/spaces/fffiloni/LaMa-Inpainting/resolve/main/lama_fp16.onnx",
+    "https://huggingface.co/lxfater/inpaint-web/resolve/main/migan.onnx",
 ]
 
 
@@ -31,26 +33,31 @@ class LamaInpainterONNX:
             return
 
         os.makedirs("models", exist_ok=True)
-        if not os.path.exists(LAMA_MODEL_PATH) or os.path.getsize(LAMA_MODEL_PATH) < 10_000_000:
+        if not os.path.exists(LAMA_MODEL_PATH) or os.path.getsize(LAMA_MODEL_PATH) < 5_000_000:
             if not REQ_AVAILABLE:
                 self.status_reason = "requests yüklü değil"
                 return
             downloaded = False
+            last_err = "Link bulunamadı"
             for url in LAMA_MODEL_URLS:
                 try:
-                    print(f"[Pixera] LaMa AI indiriliyor: {url}")
-                    with requests.get(url, stream=True, allow_redirects=True, timeout=60) as r:
+                    print(f"[Pixera] AI Inpainting modeli deneniyor: {url}")
+                    headers = {"User-Agent": "Mozilla/5.0"}
+                    with requests.get(url, headers=headers, stream=True, allow_redirects=True, timeout=60) as r:
                         r.raise_for_status()
                         with open(LAMA_MODEL_PATH, "wb") as f:
                             for chunk in r.iter_content(chunk_size=1024 * 1024):
                                 if chunk:
                                     f.write(chunk)
-                    if os.path.exists(LAMA_MODEL_PATH) and os.path.getsize(LAMA_MODEL_PATH) > 10_000_000:
+                    if os.path.exists(LAMA_MODEL_PATH) and os.path.getsize(LAMA_MODEL_PATH) > 5_000_000:
                         downloaded = True
                         break
                 except Exception as e:
-                    self.status_reason = f"İndirme hatası: {str(e)[:35]}"
+                    last_err = f"{url.split('/')[3]}: {str(e)[:28]}"
+                    if os.path.exists(LAMA_MODEL_PATH):
+                        os.remove(LAMA_MODEL_PATH)
             if not downloaded:
+                self.status_reason = f"İndirme hatası ({last_err})"
                 return
 
         try:
@@ -63,7 +70,7 @@ class LamaInpainterONNX:
                 providers=["CPUExecutionProvider"],
             )
             self.status_reason = "Aktif"
-            print("[Pixera] LaMa ONNX AI motoru başarıyla yüklendi.")
+            print("[Pixera] LaMa/MI-GAN ONNX AI motoru başarıyla yüklendi.")
         except Exception as e:
             self.status_reason = f"ONNX hatası: {str(e)[:35]}"
             self.session = None
@@ -85,10 +92,17 @@ class LamaInpainterONNX:
         inp_info = self.session.get_inputs()
         inputs = {}
         for inp in inp_info:
-            if inp.shape[1] == 3 or "img" in inp.name or "image" in inp.name:
-                inputs[inp.name] = img_tensor.astype(np.float16 if "float16" in inp.type else np.float32)
+            dtype = np.float16 if "float16" in inp.type else (np.uint8 if "uint8" in inp.type else np.float32)
+            if len(inp.shape) == 4 and (inp.shape[1] == 3 or "img" in inp.name or "image" in inp.name):
+                if dtype == np.uint8:
+                    inputs[inp.name] = np.transpose(img_512[:, :, ::-1], (2, 0, 1))[np.newaxis, :, :, :].astype(np.uint8)
+                else:
+                    inputs[inp.name] = img_tensor.astype(dtype)
             else:
-                inputs[inp.name] = mask_tensor.astype(np.float16 if "float16" in inp.type else np.float32)
+                if dtype == np.uint8:
+                    inputs[inp.name] = mask_512[np.newaxis, np.newaxis, :, :].astype(np.uint8)
+                else:
+                    inputs[inp.name] = mask_tensor.astype(dtype)
 
         output = self.session.run(None, inputs)[0]
         out_rgb = np.transpose(output[0].astype(np.float32), (1, 2, 0))
