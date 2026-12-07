@@ -8,3 +8,4 @@ pillow
 google-genai
 psycopg2-binary
 onnxruntime
+requests
