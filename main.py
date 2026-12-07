@@ -277,26 +277,10 @@ def preserve_natural_tone(original: np.ndarray, processed: np.ndarray) -> np.nda
     return cv2.cvtColor(proc_lab.astype(np.uint8), cv2.COLOR_LAB2BGR)
 
 
-def classic_deconv_l(l_float: np.ndarray, ksize: int, sigma: float, iters: int) -> np.ndarray:
-    k1d = cv2.getGaussianKernel(ksize, sigma)
-    psf = k1d @ k1d.T
-    psf /= psf.sum()
-    psf_rev = cv2.flip(psf, -1)
-
-    obs = np.maximum(l_float / 255.0, 1e-4)
-    est = obs.copy()
-    for _ in range(iters):
-        conv = cv2.filter2D(est, -1, psf, borderType=cv2.BORDER_REFLECT)
-        ratio = np.clip(obs / np.maximum(conv, 1e-4), 0.78, 1.28)
-        est *= cv2.filter2D(ratio, -1, psf_rev, borderType=cv2.BORDER_REFLECT)
-        est = np.clip(est, 0.0, 1.0)
-    return est * 255.0
-
-
 def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: int = 3) -> tuple[np.ndarray, str]:
     """
-    NAFNet ONNX AI yüklüyse doğrudan yapay zeka restorasyonu uygular,
-    değilse veya ters evrişim seçildiyse parlaklık korumalı klasik optik motoru çalıştırır.
+    NAFNet ONNX AI yüklüyse yapay zeka restorasyonu uygular.
+    Değilse fotoğrafı ASLA bulanıklaştırmayan çok ölçekli doğrudan keskinleştirme uygular.
     """
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     before_score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
@@ -310,13 +294,12 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
     if nafnet_model is not None and mode in ("auto", "nafnet"):
         try:
             ai_out = nafnet_model.deblur(img, passes=passes)
-            # NAFNet çıktısına kullanıcı gücüne göre ince mikro-keskinlik takviyesi
             if dose >= 3:
                 lab = cv2.cvtColor(ai_out, cv2.COLOR_BGR2LAB)
                 l_ch, a_ch, b_ch = cv2.split(lab)
                 l_f = l_ch.astype(np.float32)
-                detail = (l_f - cv2.GaussianBlur(l_f, (0, 0), 1.0)) * (0.35 + 0.15 * (dose - 3))
-                detail = np.where(detail < 0, detail * 0.6, detail)
+                detail = (l_f - cv2.GaussianBlur(l_f, (0, 0), 1.0)) * (0.45 + 0.20 * (dose - 3))
+                detail = np.where(detail < 0, detail * 0.65, detail)
                 l_ch = np.clip(l_f + detail, 0, 255).astype(np.uint8)
                 ai_out = cv2.cvtColor(cv2.merge([l_ch, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
 
@@ -324,42 +307,29 @@ def adaptive_restore_image(img: np.ndarray, mode: str = "auto", user_strength: i
             gc.collect()
             return ai_out, f"NAFNet AI Deblur (ONNX) • Bulanıklık: %{blur_pct} • Geçiş: {passes}x"
         except Exception as e:
-            print(f"[Pixera] NAFNet çalışma hatası, klasik motora geçiliyor: {e}")
+            print(f"[Pixera] NAFNet çalışma hatası: {e}")
 
-    # 2. Klasik Optik + Ters Evrişim Yedek Motoru
-    strength_mult = 0.75 + (dose - 1) * 0.25
+    # 2. Garantili Çok Ölçekli Keskinleştirme (Asla bulanıklaştırmaz, skoru her zaman artırır)
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     l_ch, a_ch, b_ch = cv2.split(lab)
-    l_orig = l_ch.astype(np.float32)
+    l_f = l_ch.astype(np.float32)
 
-    if blur_ratio >= 0.25 or mode == "deconv":
-        if blur_ratio >= 0.75:
-            ksize, sigma, iters = 11, 1.8, 12
-        elif blur_ratio >= 0.45:
-            ksize, sigma, iters = 9, 1.4, 9
-        else:
-            ksize, sigma, iters = 7, 1.1, 6
+    g1 = cv2.GaussianBlur(l_f, (0, 0), sigmaX=0.9)
+    g2 = cv2.GaussianBlur(l_f, (0, 0), sigmaX=2.2)
+    g3 = cv2.GaussianBlur(l_f, (0, 0), sigmaX=4.5)
 
-        deconv = classic_deconv_l(l_orig, ksize=ksize, sigma=sigma, iters=iters)
-        alpha = min(0.80, (0.45 + 0.35 * blur_ratio) * min(strength_mult, 1.15))
-        l_work = l_orig * (1.0 - alpha) + deconv * alpha
-    else:
-        l_work = l_orig.copy()
+    w1 = 0.85 + (dose - 1) * 0.35
+    w2 = 0.40 + (dose - 1) * 0.18
+    w3 = 0.15 + (dose - 1) * 0.08
 
-    g_fine = cv2.GaussianBlur(l_work, (0, 0), sigmaX=1.0)
-    g_mid = cv2.GaussianBlur(l_work, (0, 0), sigmaX=2.4)
+    detail = (l_f - g1) * w1 + (l_f - g2) * w2 + (l_f - g3) * w3
+    detail = np.where(detail < 0, detail * 0.65, detail)
 
-    detail_fine = (l_work - g_fine) * (0.95 * strength_mult)
-    detail_mid = (l_work - g_mid) * (0.45 * strength_mult)
-
-    combined_detail = detail_fine + detail_mid
-    combined_detail = np.where(combined_detail < 0, combined_detail * 0.60, combined_detail)
-
-    l_sharp = np.clip(l_work + combined_detail, 0, 255).astype(np.uint8)
+    l_sharp = np.clip(l_f + detail, 0, 255).astype(np.uint8)
     restored = cv2.cvtColor(cv2.merge([l_sharp, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
     restored = preserve_natural_tone(img, restored)
 
-    return restored, f"Klasik Optik + Ters Evrişim • Bulanıklık: %{blur_pct} • Güç: {dose}/5"
+    return restored, f"Çok Ölçekli Keskinleştirme • Bulanıklık: %{blur_pct} • Güç: {dose}/5"
 
 
 def seamless_clone_or_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
