@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Pixera | Yapay Zeka Bulanıklık Analizi ve Netleştirme Stüdyosu</title>
+    <title>Pixera Studio | Yapay Zeka Bulanıklık Analizi ve Düzenleme</title>
     <style>
         :root {
             --bg-gradient: linear-gradient(135deg, #fdf4ff 0%, #f3e8ff 45%, #e0f2fe 100%);
@@ -52,9 +52,8 @@
         }
 
         .brand-logo h1 {
-            font-size: 1.85rem;
+            font-size: 1.75rem;
             color: #7c3aed;
-            letter-spacing: -0.5px;
         }
 
         .brand-logo p {
@@ -113,6 +112,11 @@
             font-size: 0.95rem;
             font-weight: 600;
             cursor: pointer;
+            transition: transform 0.12s ease, opacity 0.15s ease;
+        }
+
+        .btn:active {
+            transform: scale(0.98);
         }
 
         .btn:disabled {
@@ -131,33 +135,14 @@
             color: #6d28d9;
         }
 
+        .btn-secondary.active-tool {
+            background: #7c3aed;
+            color: #ffffff;
+        }
+
         .btn-mint {
             background: #d1fae5;
             color: #065f46;
-        }
-
-        .tool-toggle {
-            display: inline-flex;
-            background: #ede9fe;
-            padding: 4px;
-            border-radius: 12px;
-            gap: 4px;
-        }
-
-        .tool-toggle button {
-            border: none;
-            padding: 8px 14px;
-            border-radius: 9px;
-            font-size: 0.86rem;
-            font-weight: 600;
-            cursor: pointer;
-            background: transparent;
-            color: #5b21b6;
-        }
-
-        .tool-toggle button.active {
-            background: #7c3aed;
-            color: #ffffff;
         }
 
         .info-banner {
@@ -205,9 +190,8 @@
         }
 
         .topbar-left h1 {
-            font-size: 1.45rem;
+            font-size: 1.4rem;
             color: #7c3aed;
-            letter-spacing: -0.4px;
         }
 
         .topbar-right {
@@ -282,7 +266,7 @@
 
         .control-item {
             flex: 1;
-            min-width: 170px;
+            min-width: 180px;
         }
 
         .control-item label {
@@ -373,13 +357,42 @@
             margin-bottom: 16px;
         }
 
+        .zoom-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+
+        .zoom-badge {
+            background: white;
+            border: 1px solid #e9d5ff;
+            color: #5b21b6;
+            padding: 6px 12px;
+            border-radius: 10px;
+            font-size: 0.84rem;
+            font-weight: 700;
+            min-width: 68px;
+            text-align: center;
+        }
+
+        .canvas-viewport {
+            position: relative;
+            max-width: 100%;
+            overflow: hidden;
+            border-radius: 12px;
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+            background: #f3f4f6;
+            touch-action: none;
+        }
+
         .canvas-wrapper {
             position: relative;
             display: inline-block;
-            max-width: 100%;
-            border-radius: 12px;
-            overflow: hidden;
-            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+            transform-origin: 0 0;
+            will-change: transform;
             touch-action: none;
         }
 
@@ -439,7 +452,7 @@
     <div id="auth-wrapper" class="auth-wrapper">
         <div class="auth-card">
             <div class="brand-logo">
-                <h1>Pixera</h1>
+                <h1>Pixera Studio</h1>
                 <p>Yapay Zeka Görüntü Bulanıklık ve Netleştirme Stüdyosu</p>
             </div>
 
@@ -498,7 +511,7 @@
     <div id="app-container">
         <header class="topbar">
             <div class="topbar-left">
-                <h1>Pixera</h1>
+                <h1>Pixera Studio</h1>
             </div>
             <div class="topbar-right">
                 <span class="user-badge" id="user-display"></span>
@@ -566,33 +579,29 @@
         </section>
 
         <section id="tab-remove" class="panel">
-            <h3 class="panel-title">Akıllı Hibrit Nesne Silme (Küçük Alan: OpenCV • Büyük Alan: LaMa AI)</h3>
+            <h3 class="panel-title">Gemini Bağlam Tamamlamalı Akıllı Nesne Silme</h3>
             <div class="controls-row">
                 <div class="control-item">
                     <label>Düzenlenecek Fotoğrafı Seç</label>
                     <input type="file" id="remove-file" accept="image/*">
                 </div>
-                <div>
-                    <label style="display:block; font-size:0.82rem; font-weight:600; color:#5b21b6; margin-bottom:6px;">Çizim Aracı</label>
-                    <div class="tool-toggle">
-                        <button type="button" id="tool-brush-btn" class="active">Fırça</button>
-                        <button type="button" id="tool-eraser-btn">Silgi</button>
-                    </div>
+                <div class="control-item" style="max-width: 160px;">
+                    <label>Fırça Kalınlığı (<span id="brush-size-label">22</span> px)</label>
+                    <input type="range" id="brush-size" min="4" max="80" value="22" style="width: 100%; accent-color: #8b5cf6;">
                 </div>
-                <div class="control-item" style="max-width: 165px;">
-                    <label>Boyut (<span id="brush-size-label">24</span> px)</label>
-                    <input type="range" id="brush-size" min="6" max="80" value="24" style="width: 100%; accent-color: #8b5cf6;">
-                </div>
-                <div class="control-item" style="max-width: 220px;">
+                <div class="control-item" style="max-width: 245px;">
                     <label>Silme Motoru</label>
                     <select id="remove-mode">
-                        <option value="auto">Otomatik Karar (Alana Göre)</option>
-                        <option value="opencv">Hızlı OpenCV (Küçük Nesne)</option>
-                        <option value="lama">LaMa AI (Büyük Nesne)</option>
+                        <option value="auto">Otomatik (Gemini Bağlam AI)</option>
+                        <option value="gemini">Gemini AI (Koltuk / Arka Plan Tahmini)</option>
+                        <option value="opencv">Hızlı OpenCV (Küçük Leke)</option>
                     </select>
                 </div>
-                <div>
-                    <button type="button" class="btn btn-secondary" id="clear-mask-btn">Tümünü Temizle</button>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button type="button" class="btn btn-secondary active-tool" id="tool-brush-btn">Fırça</button>
+                    <button type="button" class="btn btn-secondary" id="tool-eraser-btn">Silgi</button>
+                    <button type="button" class="btn btn-secondary" id="tool-pan-btn">Kaydır</button>
+                    <button type="button" class="btn btn-secondary" id="clear-mask-btn">Temizle</button>
                 </div>
                 <div>
                     <button type="button" class="btn btn-primary" id="run-remove-btn">Nesneyi Sil</button>
@@ -600,12 +609,20 @@
             </div>
 
             <div id="remove-canvas-stage" class="canvas-stage">
-                <p id="canvas-guide-text" style="font-size: 0.85rem; color: #6b21a8; margin-bottom: 10px; font-weight: 600;">
-                    Fırça aktif: Silmek istediğin nesnenin üzerini boya (Taşan yerleri Silgi ile düzeltebilirsin).
+                <p style="font-size: 0.84rem; color: #6b21a8; margin-bottom: 10px; font-weight: 600; text-align: center;">
+                    İki parmakla (veya fare tekerleği / butonlarla) yakınlaştırıp ayrıntıları boyayabilirsin:
                 </p>
-                <div class="canvas-wrapper">
-                    <img id="remove-preview-img" alt="Önizleme">
-                    <canvas id="remove-mask-canvas"></canvas>
+                <div class="zoom-toolbar">
+                    <button type="button" class="btn btn-secondary" id="zoom-out-btn" style="padding: 6px 14px;">−</button>
+                    <span class="zoom-badge" id="zoom-level-label">%100</span>
+                    <button type="button" class="btn btn-secondary" id="zoom-in-btn" style="padding: 6px 14px;">+</button>
+                    <button type="button" class="btn btn-secondary" id="zoom-reset-btn" style="padding: 6px 12px; font-size: 0.84rem;">Sıfırla</button>
+                </div>
+                <div class="canvas-viewport" id="remove-canvas-viewport">
+                    <div class="canvas-wrapper" id="remove-canvas-wrapper">
+                        <img id="remove-preview-img" alt="Önizleme">
+                        <canvas id="remove-mask-canvas"></canvas>
+                    </div>
                 </div>
             </div>
 
@@ -658,13 +675,9 @@
                 <button type="button" class="btn btn-secondary" id="refresh-admin-btn">Listeyi Yenile</button>
             </div>
             <div id="admin-users-output"></div>
-
-            <div style="margin-top: 28px; border-top: 1px solid #f3e8ff; padding-top: 20px;">
-                <h3 class="panel-title">Kullanıcıların Yüklediği Fotoğraflar</h3>
-                <div id="admin-photos-output" class="results-grid"></div>
-            </div>
         </section>
     </div>
+
     <script>
         let currentUser = null;
         let isRegisterMode = false;
@@ -709,6 +722,31 @@
             toastTimer = setTimeout(() => { toast.style.display = "none"; }, 5500);
         }
 
+        function downloadBase64Image(dataUrl, filename) {
+            try {
+                const parts = dataUrl.split(",");
+                const mimeMatch = parts[0].match(/:(.*?);/);
+                const mime = mimeMatch ? mimeMatch[1] : "image/jpeg";
+                const bstr = atob(parts[1]);
+                let n = bstr.length;
+                const u8arr = new Uint8Array(n);
+                while (n--) {
+                    u8arr[n] = bstr.charCodeAt(n);
+                }
+                const blob = new Blob([u8arr], { type: mime });
+                const blobUrl = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = blobUrl;
+                a.download = filename || "pixera_gorsel.jpg";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+            } catch (err) {
+                showAppAlert("Görsel indirilemedi: " + err.message, true);
+            }
+        }
+
         async function safeFetchJson(url, options) {
             try {
                 const res = await fetch(url, options);
@@ -725,7 +763,7 @@
                 }
                 return { ok: res.ok, status: res.status, data };
             } catch (networkErr) {
-                const msg = "Sunucuya bağlanılamadı. Arka uç sunucusunun çalıştığından emin ol.";
+                const msg = "Sunucuya bağlanılamadı. Sunucunun çalıştığından emin ol.";
                 showAppAlert(msg, true);
                 return { ok: false, status: 0, data: { detail: msg } };
             }
@@ -738,13 +776,13 @@
         }
 
         window.addEventListener("DOMContentLoaded", () => {
-            const saved = localStorage.getItem("pixera_user");
+            const saved = localStorage.getItem("lumina_user");
             if (saved) {
                 try {
                     const parsed = JSON.parse(saved);
                     if (parsed && parsed.username) enterStudio(parsed);
                 } catch (e) {
-                    localStorage.removeItem("pixera_user");
+                    localStorage.removeItem("lumina_user");
                 }
             }
         });
@@ -763,7 +801,6 @@
             loadHistory();
         }
 
-        // Giriş <-> Kayıt Geçişi
         toggleAuthLink.addEventListener("click", (e) => {
             e.preventDefault();
             hideBanner();
@@ -783,7 +820,6 @@
             toggleResetLink.textContent = "Şifremi Unuttum";
         });
 
-        // Şifremi Unuttum Geçişi
         toggleResetLink.addEventListener("click", (e) => {
             e.preventDefault();
             hideBanner();
@@ -809,7 +845,6 @@
             }
         });
 
-        // Giriş veya Kayıt
         authForm.addEventListener("submit", async (e) => {
             e.preventDefault();
             hideBanner();
@@ -832,14 +867,13 @@
                     return;
                 }
 
-                localStorage.setItem("pixera_user", JSON.stringify(data.user));
+                localStorage.setItem("lumina_user", JSON.stringify(data.user));
                 enterStudio(data.user);
             } catch (err) {
                 showBanner("Sunucuya bağlanılamadı: " + err.message, true);
             }
         });
 
-        // Şifremi Unuttum Adım 1: E-postaya 6 Haneli Kod Gönder
         forgotForm.addEventListener("submit", async (e) => {
             e.preventDefault();
             hideBanner();
@@ -874,7 +908,6 @@
             }
         });
 
-        // Şifremi Unuttum Adım 2: Kodu Doğrula ve Şifreyi Değiştir
         resetForm.addEventListener("submit", async (e) => {
             e.preventDefault();
             hideBanner();
@@ -910,7 +943,7 @@
         });
 
         document.getElementById("logout-btn").addEventListener("click", () => {
-            localStorage.removeItem("pixera_user");
+            localStorage.removeItem("lumina_user");
             currentUser = null;
             appContainer.style.display = "none";
             authWrapper.style.display = "flex";
@@ -1029,43 +1062,108 @@
                         <div class="compare-box">
                             <strong>Netleştirilmiş Hali (Skor: ${data.after_score} | Değişim: %${data.sharpness_change})</strong>
                             <img src="${data.after_preview}" alt="Sonra">
-                            <a href="${data.after_preview}" download="pixera_net_${data.filename}" class="btn btn-mint" style="text-decoration: none; margin-top: 6px;">İndir</a>
+                            <button type="button" id="dl-sharpen-btn" class="btn btn-mint" style="margin-top: 6px;">İndir</button>
                         </div>
                     </div>
                 `;
+                document.getElementById("dl-sharpen-btn").addEventListener("click", () => {
+                    downloadBase64Image(data.after_preview, "net_" + (data.filename || "pixera.jpg"));
+                });
             } catch (err) {
                 out.innerHTML = "<p style='color:#be185d;'>Hata: " + err.message + "</p>";
             }
         });
 
-        // --- NESNE SİLME TUVAL, FIRÇA VE SİLGİ MANTIĞI ---
+        // --- NESNE SİLME TUVAL, YAKINLAŞTIRMA (ZOOM/PAN), FIRÇA VE SİLGİ MANTIĞI ---
         const removeFileInput = document.getElementById("remove-file");
         const removeStage = document.getElementById("remove-canvas-stage");
+        const canvasViewport = document.getElementById("remove-canvas-viewport");
+        const canvasWrapper = document.getElementById("remove-canvas-wrapper");
         const removePreviewImg = document.getElementById("remove-preview-img");
         const maskCanvas = document.getElementById("remove-mask-canvas");
         const maskCtx = maskCanvas.getContext("2d");
         const brushSlider = document.getElementById("brush-size");
         const brushLabel = document.getElementById("brush-size-label");
+        const zoomLevelLabel = document.getElementById("zoom-level-label");
         const toolBrushBtn = document.getElementById("tool-brush-btn");
         const toolEraserBtn = document.getElementById("tool-eraser-btn");
-        const canvasGuideText = document.getElementById("canvas-guide-text");
+        const toolPanBtn = document.getElementById("tool-pan-btn");
 
         let isDrawingMask = false;
-        let currentTool = "brush"; // "brush" veya "eraser"
+        let hasMaskDrawn = false;
+        let activeTool = "brush"; // "brush" | "eraser" | "pan"
 
-        toolBrushBtn.addEventListener("click", () => {
-            currentTool = "brush";
-            toolBrushBtn.classList.add("active");
-            toolEraserBtn.classList.remove("active");
-            canvasGuideText.textContent = "Fırça aktif: Silmek istediğin nesnenin üzerini boya (Taşan yerleri Silgi ile düzeltebilirsin).";
-        });
+        let viewScale = 1;
+        let viewPanX = 0;
+        let viewPanY = 0;
+        let isPanning = false;
+        let panStartX = 0;
+        let panStartY = 0;
+        let initialPinchDist = 0;
+        let initialPinchScale = 1;
+        let lastPinchCenter = { x: 0, y: 0 };
 
-        toolEraserBtn.addEventListener("click", () => {
-            currentTool = "eraser";
-            toolEraserBtn.classList.add("active");
-            toolBrushBtn.classList.remove("active");
-            canvasGuideText.textContent = "Silgi aktif: Fazla boyadığın alanların üzerinden geçerek maskeyi sil.";
-        });
+        function setActiveTool(tool) {
+            activeTool = tool;
+            toolBrushBtn.classList.toggle("active-tool", tool === "brush");
+            toolEraserBtn.classList.toggle("active-tool", tool === "eraser");
+            toolPanBtn.classList.toggle("active-tool", tool === "pan");
+            maskCanvas.style.cursor = tool === "pan" ? "grab" : "crosshair";
+        }
+
+        toolBrushBtn.addEventListener("click", () => setActiveTool("brush"));
+        toolEraserBtn.addEventListener("click", () => setActiveTool("eraser"));
+        toolPanBtn.addEventListener("click", () => setActiveTool("pan"));
+
+        function clampPan() {
+            const baseW = canvasWrapper.offsetWidth;
+            const baseH = canvasWrapper.offsetHeight;
+            if (!baseW || !baseH) return;
+            const scaledW = baseW * viewScale;
+            const scaledH = baseH * viewScale;
+            const minX = Math.min(0, baseW - scaledW);
+            const minY = Math.min(0, baseH - scaledH);
+            viewPanX = Math.min(0, Math.max(minX, viewPanX));
+            viewPanY = Math.min(0, Math.max(minY, viewPanY));
+        }
+
+        function updateCanvasTransform() {
+            clampPan();
+            canvasWrapper.style.transform = `translate(${viewPanX}px, ${viewPanY}px) scale(${viewScale})`;
+            zoomLevelLabel.textContent = `%${Math.round(viewScale * 100)}`;
+        }
+
+        function zoomAtPoint(newScale, focalClientX, focalClientY) {
+            const clampedScale = Math.min(5, Math.max(1, newScale));
+            const vpRect = canvasViewport.getBoundingClientRect();
+            const originX = focalClientX !== undefined ? (focalClientX - vpRect.left) : vpRect.width / 2;
+            const originY = focalClientY !== undefined ? (focalClientY - vpRect.top) : vpRect.height / 2;
+
+            const contentX = (originX - viewPanX) / viewScale;
+            const contentY = (originY - viewPanY) / viewScale;
+
+            viewScale = clampedScale;
+            viewPanX = originX - contentX * viewScale;
+            viewPanY = originY - contentY * viewScale;
+            updateCanvasTransform();
+        }
+
+        function resetCanvasZoom() {
+            viewScale = 1;
+            viewPanX = 0;
+            viewPanY = 0;
+            updateCanvasTransform();
+        }
+
+        document.getElementById("zoom-in-btn").addEventListener("click", () => zoomAtPoint(viewScale + 0.5));
+        document.getElementById("zoom-out-btn").addEventListener("click", () => zoomAtPoint(viewScale - 0.5));
+        document.getElementById("zoom-reset-btn").addEventListener("click", resetCanvasZoom);
+
+        canvasViewport.addEventListener("wheel", (e) => {
+            e.preventDefault();
+            const step = e.deltaY < 0 ? 0.25 : -0.25;
+            zoomAtPoint(viewScale + step, e.clientX, e.clientY);
+        }, { passive: false });
 
         brushSlider.addEventListener("input", () => {
             brushLabel.textContent = brushSlider.value;
@@ -1080,7 +1178,10 @@
                     maskCanvas.width = removePreviewImg.naturalWidth;
                     maskCanvas.height = removePreviewImg.naturalHeight;
                     maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+                    hasMaskDrawn = false;
+                    setActiveTool("brush");
                     removeStage.style.display = "flex";
+                    resetCanvasZoom();
                     document.getElementById("remove-output").innerHTML = "";
                 };
                 removePreviewImg.src = ev.target.result;
@@ -1088,10 +1189,8 @@
             reader.readAsDataURL(file);
         });
 
-        function getCanvasCoords(e) {
+        function getCanvasCoords(clientX, clientY) {
             const rect = maskCanvas.getBoundingClientRect();
-            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
             const scaleX = maskCanvas.width / rect.width;
             const scaleY = maskCanvas.height / rect.height;
             return {
@@ -1101,49 +1200,136 @@
             };
         }
 
-        function startDraw(e) {
-            e.preventDefault();
-            isDrawingMask = true;
-            drawStroke(e);
-        }
-
-        function drawStroke(e) {
-            if (!isDrawingMask) return;
-            e.preventDefault();
-            const { x, y, scale } = getCanvasCoords(e);
+        function drawAtClientPoint(clientX, clientY) {
+            const { x, y, scale } = getCanvasCoords(clientX, clientY);
             const radius = (parseInt(brushSlider.value, 10) * scale) / 2;
 
             maskCtx.save();
-            if (currentTool === "eraser") {
+            if (activeTool === "eraser") {
                 maskCtx.globalCompositeOperation = "destination-out";
-                maskCtx.fillStyle = "rgba(0, 0, 0, 1)";
+                maskCtx.fillStyle = "rgba(0,0,0,1)";
             } else {
                 maskCtx.globalCompositeOperation = "source-over";
                 maskCtx.fillStyle = "rgba(236, 72, 153, 0.72)";
+                hasMaskDrawn = true;
             }
             maskCtx.beginPath();
-            maskCtx.arc(x, y, Math.max(2, radius), 0, Math.PI * 2);
+            maskCtx.arc(x, y, Math.max(1.5, radius), 0, Math.PI * 2);
             maskCtx.fill();
             maskCtx.restore();
         }
 
-        function endDraw() {
+        // Fare ile çizim ve kaydırma
+        maskCanvas.addEventListener("mousedown", (e) => {
+            e.preventDefault();
+            if (activeTool === "pan" || e.button === 1 || e.button === 2) {
+                isPanning = true;
+                panStartX = e.clientX - viewPanX;
+                panStartY = e.clientY - viewPanY;
+                maskCanvas.style.cursor = "grabbing";
+                return;
+            }
+            isDrawingMask = true;
+            drawAtClientPoint(e.clientX, e.clientY);
+        });
+
+        window.addEventListener("mousemove", (e) => {
+            if (isPanning) {
+                viewPanX = e.clientX - panStartX;
+                viewPanY = e.clientY - panStartY;
+                updateCanvasTransform();
+                return;
+            }
+            if (isDrawingMask) {
+                drawAtClientPoint(e.clientX, e.clientY);
+            }
+        });
+
+        window.addEventListener("mouseup", () => {
             isDrawingMask = false;
+            if (isPanning) {
+                isPanning = false;
+                maskCanvas.style.cursor = activeTool === "pan" ? "grab" : "crosshair";
+            }
+        });
+
+        maskCanvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+        // Dokunmatik ekran: Tek parmak çizim, iki parmak yakınlaştırma ve kaydırma
+        function getTouchDistance(t1, t2) {
+            return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
         }
 
-        maskCanvas.addEventListener("mousedown", startDraw);
-        maskCanvas.addEventListener("mousemove", drawStroke);
-        window.addEventListener("mouseup", endDraw);
-        maskCanvas.addEventListener("touchstart", startDraw, { passive: false });
-        maskCanvas.addEventListener("touchmove", drawStroke, { passive: false });
-        window.addEventListener("touchend", endDraw);
+        function getTouchMidpoint(t1, t2) {
+            return {
+                x: (t1.clientX + t2.clientX) / 2,
+                y: (t1.clientY + t2.clientY) / 2
+            };
+        }
+
+        maskCanvas.addEventListener("touchstart", (e) => {
+            e.preventDefault();
+            if (e.touches.length === 2) {
+                isDrawingMask = false;
+                isPanning = false;
+                initialPinchDist = getTouchDistance(e.touches[0], e.touches[1]);
+                initialPinchScale = viewScale;
+                lastPinchCenter = getTouchMidpoint(e.touches[0], e.touches[1]);
+                return;
+            }
+            if (e.touches.length === 1) {
+                const t = e.touches[0];
+                if (activeTool === "pan") {
+                    isPanning = true;
+                    panStartX = t.clientX - viewPanX;
+                    panStartY = t.clientY - viewPanY;
+                } else {
+                    isDrawingMask = true;
+                    drawAtClientPoint(t.clientX, t.clientY);
+                }
+            }
+        }, { passive: false });
+
+        maskCanvas.addEventListener("touchmove", (e) => {
+            e.preventDefault();
+            if (e.touches.length === 2) {
+                const dist = getTouchDistance(e.touches[0], e.touches[1]);
+                const mid = getTouchMidpoint(e.touches[0], e.touches[1]);
+                if (initialPinchDist > 0) {
+                    const targetScale = initialPinchScale * (dist / initialPinchDist);
+                    viewPanX += mid.x - lastPinchCenter.x;
+                    viewPanY += mid.y - lastPinchCenter.y;
+                    lastPinchCenter = mid;
+                    zoomAtPoint(targetScale, mid.x, mid.y);
+                }
+                return;
+            }
+            if (e.touches.length === 1) {
+                const t = e.touches[0];
+                if (isPanning) {
+                    viewPanX = t.clientX - panStartX;
+                    viewPanY = t.clientY - panStartY;
+                    updateCanvasTransform();
+                } else if (isDrawingMask) {
+                    drawAtClientPoint(t.clientX, t.clientY);
+                }
+            }
+        }, { passive: false });
+
+        window.addEventListener("touchend", () => {
+            isDrawingMask = false;
+            isPanning = false;
+            initialPinchDist = 0;
+        });
 
         document.getElementById("clear-mask-btn").addEventListener("click", () => {
             maskCtx.clearRect(0, 0, maskCanvas.width, maskCanvas.height);
+            hasMaskDrawn = false;
         });
 
         document.getElementById("run-remove-btn").addEventListener("click", async () => {
             if (!removeFileInput.files.length) return showAppAlert("Lütfen önce bir fotoğraf seç.", true);
+            if (!hasMaskDrawn) return showAppAlert("Silmek istediğin nesnenin üzerini fırçayla boyamalısın.", true);
 
             const exportCanvas = document.createElement("canvas");
             exportCanvas.width = maskCanvas.width;
@@ -1154,22 +1340,19 @@
 
             const drawnData = maskCtx.getImageData(0, 0, maskCanvas.width, maskCanvas.height);
             const outData = exCtx.getImageData(0, 0, exportCanvas.width, exportCanvas.height);
-            let paintedCount = 0;
-
+            let activePixels = 0;
             for (let i = 0; i < drawnData.data.length; i += 4) {
                 if (drawnData.data[i + 3] > 10) {
                     outData.data[i] = 255;
                     outData.data[i + 1] = 255;
                     outData.data[i + 2] = 255;
                     outData.data[i + 3] = 255;
-                    paintedCount++;
+                    activePixels++;
                 }
             }
-
-            if (paintedCount === 0) {
-                return showAppAlert("Silmek istediğin nesnenin üzerini fırçayla boyamalısın.", true);
+            if (activePixels === 0) {
+                return showAppAlert("Maske alanı boş görünüyor, lütfen silinecek nesneyi boya.", true);
             }
-
             exCtx.putImageData(outData, 0, 0);
 
             const maskBlob = await new Promise(resolve => exportCanvas.toBlob(resolve, "image/png"));
@@ -1180,7 +1363,7 @@
             if (currentUser && currentUser.id) formData.append("user_id", currentUser.id);
 
             const out = document.getElementById("remove-output");
-            out.innerHTML = "<p>Nesne siliniyor ve arka plan tamamlanıyor...</p>";
+            out.innerHTML = "<p>Gemini AI sahneyi analiz edip nesneyi siliyor ve arka planı tamamlıyor...</p>";
 
             try {
                 const { ok, data } = await safeFetchJson("/api/remove-object", { method: "POST", body: formData });
@@ -1198,10 +1381,13 @@
                         <div class="compare-box">
                             <strong>Nesne Silinmiş Hali</strong>
                             <img src="${data.after_preview}" alt="Temizlenmiş">
-                            <a href="${data.after_preview}" download="pixera_temiz_${data.filename}" class="btn btn-mint" style="text-decoration: none; margin-top: 6px;">İndir</a>
+                            <button type="button" id="dl-remove-btn" class="btn btn-mint" style="margin-top: 6px;">İndir</button>
                         </div>
                     </div>
                 `;
+                document.getElementById("dl-remove-btn").addEventListener("click", () => {
+                    downloadBase64Image(data.after_preview, "temiz_" + (data.filename || "pixera.jpg"));
+                });
             } catch (err) {
                 out.innerHTML = "<p style='color:#be185d;'>Hata: " + err.message + "</p>";
             }
@@ -1234,10 +1420,13 @@
                         <div class="compare-box">
                             <strong>Bulanıklaştırılmış (Skor: ${data.after_score})</strong>
                             <img src="${data.after_preview}" alt="Bulanık">
-                            <a href="${data.after_preview}" download="${data.filename}" class="btn btn-secondary" style="text-decoration: none; margin-top: 6px;">Test Görselini İndir</a>
+                            <button type="button" id="dl-testblur-btn" class="btn btn-secondary" style="margin-top: 6px;">Test Görselini İndir</button>
                         </div>
                     </div>
                 `;
+                document.getElementById("dl-testblur-btn").addEventListener("click", () => {
+                    downloadBase64Image(data.after_preview, data.filename || "bulanik_test.jpg");
+                });
             } catch (err) {
                 out.innerHTML = "<p style='color:#be185d;'>Hata: " + err.message + "</p>";
             }
@@ -1310,7 +1499,6 @@
         async function loadAdminUsers() {
             if (!currentUser || !currentUser.is_founder) return;
             const out = document.getElementById("admin-users-output");
-            const photosOut = document.getElementById("admin-photos-output");
             try {
                 const { ok, data } = await safeFetchJson(`/api/admin/users?requester=${encodeURIComponent(currentUser.username)}`);
                 if (!ok) {
@@ -1342,26 +1530,6 @@
                         </tbody>
                     </table>
                 `;
-
-                const photoRes = await safeFetchJson(`/api/admin/photos?requester=${encodeURIComponent(currentUser.username)}`);
-                if (photoRes.ok) {
-                    const photos = photoRes.data.photos || [];
-                    if (!photos.length) {
-                        photosOut.innerHTML = "<p style='color:#6b7280;'>Henüz yüklenen bir fotoğraf kaydı yok.</p>";
-                    } else {
-                        photosOut.innerHTML = photos.map(p => `
-                            <div class="result-card">
-                                <img src="${p.preview_data}" alt="${p.filename}">
-                                <div style="font-weight:700; color:#7c3aed; font-size:0.85rem; margin-bottom:4px;">@${p.username}</div>
-                                <div style="font-size:0.84rem; font-weight:600; margin-bottom:6px; word-break:break-all;">${p.filename}</div>
-                                <div>
-                                    <span class="badge ${p.status && p.status.includes('Bulanık') ? 'badge-blur' : 'badge-net'}">${p.status || 'İşlendi'} (${p.blur_score ?? '-'})</span>
-                                </div>
-                                <div style="font-size:0.75rem; color:#6b7280; margin-top:6px;">${formatDateSafe(p.created_at)}</div>
-                            </div>
-                        `).join("");
-                    }
-                }
             } catch (err) {
                 out.innerHTML = "<p style='color: #be185d;'>Kullanıcı listesi yüklenemedi.</p>";
             }
