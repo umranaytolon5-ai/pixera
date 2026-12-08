@@ -132,7 +132,7 @@ if FSRCNN_PATH.exists() and hasattr(cv2, "dnn_superres"):
         fsrcnn_model = None
 
 lama_model = None
-lama_status_msg = "lama_restorer bulunamadı"
+lama_status_msg = "OpenCV Klasik Mod"
 if LAMA_ONNX_AVAILABLE:
     try:
         candidate_lama = LamaInpainterONNX()
@@ -165,6 +165,11 @@ class ResetPasswordRequest(BaseModel):
     email: str
     code: str
     new_password: str
+
+
+class DownloadBase64Request(BaseModel):
+    image_data: str
+    filename: str = "pixera_output.jpg"
 
 
 def read_image_from_bytes(data: bytes, max_dim: int = MAX_IMAGE_DIM) -> np.ndarray:
@@ -284,6 +289,66 @@ def fallback_inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
+def gemini_inpaint_object(img: np.ndarray, binary_mask: np.ndarray) -> np.ndarray:
+    """
+    Orijinal görüntüyü ve siyah-beyaz maskeyi Gemini Vision/Image modeline göndererek
+    arka plandaki koltuk, duvar, doku ve ışığı bağlama göre tahmin edip nesneyi siler.
+    """
+    if not GEMINI_AVAILABLE or not GEMINI_API_KEY:
+        raise RuntimeError("Gemini API anahtarı tanımlı değil.")
+
+    h, w = img.shape[:2]
+    ok_img, buf_img = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+    ok_mask, buf_mask = cv2.imencode(".png", binary_mask)
+    if not ok_img or not ok_mask:
+        raise RuntimeError("Görüntü veya maske kodlanamadı.")
+
+    prompt = (
+        "You are an expert photo retoucher performing context-aware object removal (inpainting). "
+        "The first image is the original photo. The second image is a black-and-white mask where "
+        "pure white pixels mark ONLY the unwanted object to erase, and black pixels mark areas to keep untouched. "
+        "Remove ONLY the object covered by the white mask. Reconstruct the hidden background behind it "
+        "(such as couch cushions, fabric folds, furniture edges, walls, floors, shadows, and lighting) naturally "
+        "so it seamlessly matches the surrounding environment. Do NOT erase or distort nearby people, hands, arms, "
+        "or surrounding furniture outside the white mask. Keep the rest of the photo 100% identical."
+    )
+
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    candidate_models = ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"]
+    last_err = None
+
+    for model_name in candidate_models:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=[
+                    prompt,
+                    types.Part.from_bytes(data=buf_img.tobytes(), mime_type="image/jpeg"),
+                    types.Part.from_bytes(data=buf_mask.tobytes(), mime_type="image/png"),
+                ],
+                config=types.GenerateContentConfig(
+                    response_modalities=["IMAGE"],
+                ),
+            )
+
+            for part in response.candidates[0].content.parts:
+                if getattr(part, "inline_data", None) and part.inline_data.data:
+                    out_arr = np.frombuffer(part.inline_data.data, np.uint8)
+                    decoded = cv2.imdecode(out_arr, cv2.IMREAD_COLOR)
+                    if decoded is not None:
+                        if decoded.shape[:2] != (h, w):
+                            decoded = cv2.resize(decoded, (w, h), interpolation=cv2.INTER_LANCZOS4)
+                        # Maske dışındaki orijinal pikselleri %100 koru, sadece maske sınırında yumuşak geçiş yap
+                        feather = cv2.GaussianBlur(binary_mask.astype(np.float32) / 255.0, (9, 9), 2.0)[:, :, None]
+                        blended = img.astype(np.float32) * (1.0 - feather) + decoded.astype(np.float32) * feather
+                        return np.clip(blended, 0, 255).astype(np.uint8)
+        except Exception as e:
+            last_err = e
+            continue
+
+    raise RuntimeError(f"Gemini görüntü üretimi başarısız: {last_err}")
+
+
 def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "auto") -> tuple[np.ndarray, str]:
     h, w = img.shape[:2]
     if binary_mask.shape[:2] != (h, w):
@@ -292,20 +357,32 @@ def smart_remove_object(img: np.ndarray, binary_mask: np.ndarray, mode: str = "a
     if np.count_nonzero(binary_mask) == 0:
         return img.copy(), "Maske alanı seçilmedi"
 
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    # Maskeyi çok hafif genişlet (kenar kalıntısı kalmaması için 5x5 yeterli, koltuğa taşmaz)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     dilated_mask = cv2.dilate(binary_mask, kernel, iterations=1)
 
     masked_pixels = int(np.count_nonzero(dilated_mask))
     area_pct = round((masked_pixels / max(h * w, 1)) * 100.0, 2)
 
+    # 1. Öncelik: Gemini Context-Aware AI (Arka planı / koltuğu bağlama göre tahmin eder)
+    if mode != "opencv" and GEMINI_AVAILABLE and GEMINI_API_KEY:
+        try:
+            cleaned = gemini_inpaint_object(img, dilated_mask)
+            gc.collect()
+            return cleaned, f"Alan: %{area_pct} → Gemini Akıllı Bağlam Tamamlama AI"
+        except Exception as e:
+            print(f"[Pixera] Gemini inpaint hatası, yedeğe geçiliyor: {e}")
+
+    # 2. Yedek: Yerel LaMa ONNX varsa kullan
     if lama_model is not None and mode != "opencv":
         try:
             cleaned = lama_model.inpaint(img, dilated_mask)
             gc.collect()
-            return cleaned, f"Alan: %{area_pct} → LaMa Derin Öğrenme AI (Arka Plan Doku Sentezi)"
+            return cleaned, f"Alan: %{area_pct} → LaMa Derin Öğrenme AI"
         except Exception as e:
             print(f"[Pixera] LaMa çalışma hatası: {e}")
 
+    # 3. Son Yedek: OpenCV klasik inpaint
     cleaned = fallback_inpaint(img, dilated_mask)
     return cleaned, f"Alan: %{area_pct} → OpenCV ({lama_status_msg})"
 
@@ -593,6 +670,22 @@ async def ai_diagnose(file: UploadFile = File(...)):
         return {"diagnosis": response.text}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Gemini Hatası: {str(e)}")
+
+
+@app.post("/api/download-image")
+@app.post("/download")
+async def download_processed_image(data: DownloadBase64Request):
+    raw = data.image_data.split(",", 1)[1] if "," in data.image_data else data.image_data
+    try:
+        img_bytes = base64.b64decode(raw)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Geçersiz görüntü verisi.")
+    safe_name = os.path.basename(data.filename) or "pixera_output.jpg"
+    return StreamingResponse(
+        io.BytesIO(img_bytes),
+        media_type="image/jpeg",
+        headers={"Content-Disposition": f"attachment; filename={safe_name}"},
+    )
 
 
 @app.post("/api/export-zip")
